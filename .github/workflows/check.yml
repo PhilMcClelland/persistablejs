@@ -18,6 +18,8 @@ jobs:
         run: PERSISTABLE_VERIFY_MOCK=1 node verify.mjs --store supabase https://mock.supabase.co mock-key
       - name: Choosing a store, and a store that is asked what changed
         run: node tests/stores.mjs
+      - name: What the Worker keeps has not changed (deployed stores hold data in that shape)
+        run: node tests/golden.mjs
       - name: The Worker's limits
         run: node tests/limits.mjs
       - name: The Worker's addresses, identities, listeners and origins

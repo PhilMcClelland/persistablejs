@@ -2,6 +2,10 @@
 
 Every file says its version in its first line, and a page can ask the client with `Persistable.version`. A deployed store runs whatever `worker.js` it was deployed with. After pulling a change to `worker.js`, deploy again; copy `persistable.js` again when it changes.
 
+## Unreleased
+
+- The store's rules moved out of `worker.js` into `core.js`, written only against the web platform, so the same rules can run on other hosts; `worker.js` is now Cloudflare's part (the Durable Object, its storage and WebSockets) and imports it, and wrangler bundles the two. Nothing a page or a deployed store can see changes: `tests/golden.mjs` records exactly what the Worker keeps (each space's name, every key and value, every answer) and the split keeps it byte for byte.
+
 ## 0.4.1
 
 Fixes from a review of 0.4.0. The client and the Supabase store; redeploying the Worker is not needed. Run the new `stores/supabase.sql` in Supabase projects for the two SQL fixes (pages work against either).

@@ -1,0 +1,371 @@
+{
+ "answers": [
+  [
+   "ada who",
+   200,
+   {
+    "id": "96948a9d85acfaf5757b34374ece172b"
+   }
+  ],
+  [
+   "ada creates",
+   201,
+   {
+    "id": "00000000-0000-4000-8000-000000000002",
+    "owner": "96948a9d85acfaf5757b34374ece172b",
+    "parent": null,
+    "created": 1767225600007,
+    "updated": 1767225600007,
+    "data": {
+     "t": "one"
+    },
+    "open": {
+     "votes": 0
+    }
+   }
+  ],
+  [
+   "ben creates with id",
+   201,
+   {
+    "id": "chosen",
+    "owner": "430eb1f845621559eaee028f23cc879d",
+    "parent": null,
+    "created": 1767225600014,
+    "updated": 1767225600014,
+    "data": {
+     "t": "two"
+    },
+    "open": {}
+   }
+  ],
+  [
+   "ben replies to one",
+   201,
+   {
+    "id": "00000000-0000-4000-8000-000000000003",
+    "owner": "430eb1f845621559eaee028f23cc879d",
+    "parent": "00000000-0000-4000-8000-000000000002",
+    "created": 1767225600021,
+    "updated": 1767225600021,
+    "data": {
+     "t": "reply"
+    },
+    "open": {}
+   }
+  ],
+  [
+   "ben votes on one",
+   200,
+   {
+    "id": "00000000-0000-4000-8000-000000000002",
+    "owner": "96948a9d85acfaf5757b34374ece172b",
+    "parent": null,
+    "created": 1767225600007,
+    "updated": 1767225600028,
+    "data": {
+     "t": "one"
+    },
+    "open": {
+     "votes": 1
+    }
+   }
+  ],
+  [
+   "ben cannot change one",
+   403,
+   {
+    "message": "only whoever created this can change its data"
+   }
+  ],
+  [
+   "ada changes one, removes a key",
+   200,
+   {
+    "id": "00000000-0000-4000-8000-000000000002",
+    "owner": "96948a9d85acfaf5757b34374ece172b",
+    "parent": null,
+    "created": 1767225600007,
+    "updated": 1767225600042,
+    "data": {
+     "t": "one!",
+     "extra": 1
+    },
+    "open": {
+     "votes": 1
+    }
+   }
+  ],
+  [
+   "ada removes extra",
+   200,
+   {
+    "id": "00000000-0000-4000-8000-000000000002",
+    "owner": "96948a9d85acfaf5757b34374ece172b",
+    "parent": null,
+    "created": 1767225600007,
+    "updated": 1767225600049,
+    "data": {
+     "t": "one!"
+    },
+    "open": {
+     "votes": 1
+    }
+   }
+  ],
+  [
+   "a second collection",
+   201,
+   {
+    "id": "00000000-0000-4000-8000-000000000004",
+    "owner": "96948a9d85acfaf5757b34374ece172b",
+    "parent": null,
+    "created": 1767225600056,
+    "updated": 1767225600056,
+    "data": {
+     "up": true
+    },
+    "open": {}
+   }
+  ],
+  [
+   "list things",
+   200,
+   [
+    {
+     "id": "00000000-0000-4000-8000-000000000002",
+     "owner": "96948a9d85acfaf5757b34374ece172b",
+     "parent": null,
+     "created": 1767225600007,
+     "updated": 1767225600049,
+     "data": {
+      "t": "one!"
+     },
+     "open": {
+      "votes": 1
+     }
+    },
+    {
+     "id": "chosen",
+     "owner": "430eb1f845621559eaee028f23cc879d",
+     "parent": null,
+     "created": 1767225600014,
+     "updated": 1767225600014,
+     "data": {
+      "t": "two"
+     },
+     "open": {}
+    },
+    {
+     "id": "00000000-0000-4000-8000-000000000003",
+     "owner": "430eb1f845621559eaee028f23cc879d",
+     "parent": "00000000-0000-4000-8000-000000000002",
+     "created": 1767225600021,
+     "updated": 1767225600021,
+     "data": {
+      "t": "reply"
+     },
+     "open": {}
+    }
+   ]
+  ],
+  [
+   "ada deletes one with its reply",
+   204,
+   null
+  ],
+  [
+   "owner lists collections",
+   200,
+   [
+    "things",
+    "votes"
+   ]
+  ],
+  [
+   "owner changes ben's",
+   200,
+   {
+    "id": "chosen",
+    "owner": "430eb1f845621559eaee028f23cc879d",
+    "parent": null,
+    "created": 1767225600014,
+    "updated": 1767225600070,
+    "data": {
+     "t": "tidied"
+    },
+    "open": {}
+   }
+  ],
+  [
+   "ada in a circle",
+   201,
+   {
+    "id": "00000000-0000-4000-8000-000000000005",
+    "owner": "f1768eb931dcde1943447f909c487e39",
+    "parent": null,
+    "created": 1767225600077,
+    "updated": 1767225600077,
+    "data": {
+     "t": "among friends"
+    },
+    "open": {}
+   }
+  ],
+  [
+   "ben edits in the circle",
+   200,
+   {
+    "id": "00000000-0000-4000-8000-000000000005",
+    "owner": "f1768eb931dcde1943447f909c487e39",
+    "parent": null,
+    "created": 1767225600077,
+    "updated": 1767225600084,
+    "data": {
+     "t": "edited"
+    },
+    "open": {}
+   }
+  ],
+  [
+   "eve who",
+   200,
+   {
+    "id": "faf95797fa59b8b7dc80ebcbc15814d8"
+   }
+  ],
+  [
+   "eve creates",
+   201,
+   {
+    "id": "00000000-0000-4000-8000-000000000008",
+    "owner": "faf95797fa59b8b7dc80ebcbc15814d8",
+    "parent": null,
+    "created": 1767225600119,
+    "updated": 1767225600119,
+    "data": {
+     "t": "by token"
+    },
+    "open": {}
+   }
+  ],
+  [
+   "owner token clears a collection",
+   204,
+   null
+  ],
+  [
+   "eve creates again",
+   201,
+   {
+    "id": "00000000-0000-4000-8000-000000000009",
+    "owner": "faf95797fa59b8b7dc80ebcbc15814d8",
+    "parent": null,
+    "created": 1767225600147,
+    "updated": 1767225600147,
+    "data": {
+     "t": "again"
+    },
+    "open": {}
+   }
+  ],
+  [
+   "a read of an empty space",
+   200,
+   []
+  ],
+  [
+   "a space to remove",
+   201,
+   {
+    "id": "00000000-0000-4000-8000-000000000010",
+    "owner": "eaa0d5005b87bfd653c6dcc871d02211",
+    "parent": null,
+    "created": 1767225600154,
+    "updated": 1767225600154,
+    "data": {},
+    "open": {}
+   }
+  ],
+  [
+   "owner removes it",
+   204,
+   null
+  ]
+ ],
+ "spaces": {
+  "golden": {
+   "b:things": 152,
+   "b:votes": 179,
+   "cols": [
+    "things",
+    "votes"
+   ],
+   "n:things": 1,
+   "n:votes": 1,
+   "o:things:chosen": {
+    "id": "chosen",
+    "owner": "430eb1f845621559eaee028f23cc879d",
+    "parent": null,
+    "created": 1767225600014,
+    "updated": 1767225600070,
+    "data": {
+     "t": "tidied"
+    },
+    "open": {}
+   },
+   "o:votes:00000000-0000-4000-8000-000000000004": {
+    "id": "00000000-0000-4000-8000-000000000004",
+    "owner": "96948a9d85acfaf5757b34374ece172b",
+    "parent": null,
+    "created": 1767225600056,
+    "updated": 1767225600056,
+    "data": {
+     "up": true
+    },
+    "open": {}
+   },
+   "salt": "032241607f9ebddcfb1a39587796b5d4f31231506f8eadcceb0a29486786a5c4"
+  },
+  "golden\nb36fb8c835bebbd231c2a38ec99708da75b84dda": {
+   "b:notes": 182,
+   "cols": [
+    "notes"
+   ],
+   "n:notes": 1,
+   "o:notes:00000000-0000-4000-8000-000000000005": {
+    "id": "00000000-0000-4000-8000-000000000005",
+    "owner": "f1768eb931dcde1943447f909c487e39",
+    "parent": null,
+    "created": 1767225600077,
+    "updated": 1767225600084,
+    "data": {
+     "t": "edited"
+    },
+    "open": {}
+   },
+   "salt": "26456483a2c1e0ff1e3d5c7b9ab9d8f71635547392b1d0ef0e2d4c6b8aa9c8e7"
+  },
+  "golden-site\ntoken": {
+   "b:notes": 181,
+   "cols": [
+    "notes"
+   ],
+   "n:notes": 1,
+   "o:notes:00000000-0000-4000-8000-000000000009": {
+    "id": "00000000-0000-4000-8000-000000000009",
+    "owner": "faf95797fa59b8b7dc80ebcbc15814d8",
+    "parent": null,
+    "created": 1767225600147,
+    "updated": 1767225600147,
+    "data": {
+     "t": "again"
+    },
+    "open": {}
+   },
+   "salt": "2d4c6b8aa9c8e70625446382a1c0dffe1d3c5b7a99b8d7f61534537291b0cfee"
+  },
+  "golden-empty": {},
+  "golden-gone": {}
+ }
+}
