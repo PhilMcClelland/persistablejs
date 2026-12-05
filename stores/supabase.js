@@ -14,8 +14,7 @@
    How it differs from the Worker. People are signed in anonymously (no account, no redirect), and the session is kept
    in localStorage under "persistable.supabase.<url>". There is no live connection: the client asks every few seconds
    which collections changed, so watch() hears a collection's name without what changed in it; subscribe() still hands
-   over each change, which the client works out by reading the collection again. There are no link keys yet: passing `key` is refused, so a page cannot think it is private when it is
-   not. Values are kept as the text that was sent, so a number too big for a page (1e400) reads
+   over each change, which the client works out by reading the collection again. Keys (circles) work as with the Worker; tokens do not yet. Values are kept as the text that was sent, so a number too big for a page (1e400) reads
    back as Infinity, where the Worker would have stored null. Talks to the project over plain HTTPS; no SDK. */
 (function (root) {
   'use strict';
@@ -27,7 +26,6 @@
     var url = String(opt.url || '').trim().replace(/^(https?:\/\/[^\/?#]+).*$/i, '$1'), apiKey = opt.apiKey;
     var space = kit.space, box = kit.storage, mark = kit.mark, SLOT = 'persistable.supabase.' + url;
     if (!url || !apiKey) throw new Error('persistable supabase: url and apiKey are required');
-    if (opt.key) throw new Error('persistable supabase: this store has no link keys');
     /* the session token rides on every request, so over plain http anyone on the way could read it and act as this person.
        A project on this machine (the Supabase CLI serves one over http) is the exception */
     if (!/^https:\/\//i.test(url) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(url)) throw new Error('persistable supabase: the project URL must start with https://');
@@ -106,7 +104,7 @@
     /* ---- the database: seven functions, each given one value that names the space; the table itself cannot be read directly ---- */
     function call(fn, args, what) {
       /* the whole request is one value, which the function measures before it looks inside */
-      var send = function (s) { return ask('/rest/v1/rpc/persistable_' + fn, { Authorization: 'Bearer ' + s.access }, Object.assign({ space: space }, args), fn === 'list' ? 120000 : 30000); };
+      var send = function (s) { return ask('/rest/v1/rpc/persistable_' + fn, { Authorization: 'Bearer ' + s.access }, Object.assign(kit.key() ? { space: space, key: kit.key() } : { space: space }, args), fn === 'list' ? 120000 : 30000); };
       return signedIn().then(send).then(function (r) {
         /* the project no longer takes this token though it had time left (a signing key changed, say): renew it once and ask again */
         if (r.status !== 401 || !session) return r;
@@ -114,6 +112,7 @@
       }).then(function (r) { if (!r.ok) throw refused(what, r); return r.json; });
     }
     return {
+      keys: true,   // the key goes with every request, and the project names the circle from it
       me: function () { return call('me', {}, 'whoami'); },
       /* a collection comes a page at a time (about a megabyte), so that a big one is never held whole by the database */
       list: function (name) {

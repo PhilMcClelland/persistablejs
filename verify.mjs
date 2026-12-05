@@ -75,11 +75,6 @@ await step('a page on another site cannot use a space named after a site', async
   const r = await fetch(url.replace(/\/+$/, '') + '/v1/s/' + encodeURIComponent('https://mine.example') + '/things', { headers: { Origin: 'https://other.example' } }); if (r.status !== 403) throw new Error('expected 403, got ' + r.status); });
 await step('its creator can delete it, and the child goes with it', async () => { await things(ada).remove(made.id); const all = await things(ben).list(); if (all.length) throw new Error('still there: ' + JSON.stringify(all)); });
 await step('the limits hold: an open part over 8 KB is refused', async () => { const o = await things(ada).create({}); await refuses('an oversized open part', 413, () => things(ben).setOpen(o.id, { pad: 'x'.repeat(9000) })); await things(ada).remove(o.id); });
-if (!worker) {
-  await step('this store has no link keys, and says so', async () => { let why = null; try { person({ key: 'link' }); } catch (e) { why = e; } if (!why) throw new Error('a key was accepted'); });
-  console.log(failed ? '\n' + failed + ' check(s) failed. See stores/SUPABASE.md.' : '\nAll checks passed.');
-  process.exit(failed ? 1 : 0);
-}
 // a circle of trust: a key in the address makes a separate space, where everyone who has the key may change anything
 const key = 'verify-key-' + Date.now().toString(36) + '-0123456789', cat = person({ key }), dan = person({ key });
 let shared;
@@ -88,7 +83,12 @@ await step('without the key, or with another, there is nothing to see', async ()
 await step('with the key, someone else can change its data', async () => { const got = await things(dan).update(shared.id, { label: 'edited' }); if (got.data.label !== 'edited' || got.owner !== (await cat.me()).id) throw new Error('unexpected: ' + JSON.stringify(got)); });
 await step('with the key, someone else can delete it', async () => { await things(dan).remove(shared.id); if ((await things(cat).list()).length) throw new Error('still there'); });
 if (worker) await step('a read key is refused, not ignored (removed in 0.3.0)', async () => { const r = await fetch(url.replace(/\/+$/, '') + '/v1/s/' + encodeURIComponent(space) + '/things?r=' + 'a'.repeat(40)); if (r.status !== 400) throw new Error('expected 400, got ' + r.status + ': is this store older than 0.3.0?'); });
-await step('a short key is refused', async () => { const r = await fetch(url.replace(/\/+$/, '') + '/v1/s/' + encodeURIComponent(space) + '/things?k=short'); if (r.status !== 400) throw new Error('expected 400, got ' + r.status); });
+await step('the client refuses a short key', async () => { let why = null; try { person({ key: 'short' }); } catch (e) { why = e; } if (!why || !/16 to 200/.test(why.message)) throw new Error('a short key was taken'); });
+if (worker) await step('a short key is refused by the store', async () => { const r = await fetch(url.replace(/\/+$/, '') + '/v1/s/' + encodeURIComponent(space) + '/things?k=short'); if (r.status !== 400) throw new Error('expected 400, got ' + r.status); });
+if (!worker) {   // tokens on Supabase: being added (docs/stores.md)
+  console.log(failed ? '\n' + failed + ' check(s) failed. See stores/SUPABASE.md.' : '\nAll checks passed.');
+  process.exit(failed ? 1 : 0);
+}
 // tokens: a site vouching for its visitors. Checked in full when TOKEN_SECRET is in the environment (the same value the store has); otherwise only that a made-up one is turned away.
 if (mock) stand.env.TOKEN_SECRET = process.env.TOKEN_SECRET = 'made-up-for-the-mock-' + 'x'.repeat(24);
 const SECRET = process.env.TOKEN_SECRET, { token } = await import(path.join(here, 'token.mjs'));

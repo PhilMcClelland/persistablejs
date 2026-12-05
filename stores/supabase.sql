@@ -33,7 +33,7 @@
 --     `vacuum full public.persistable_objects;` gives the disk back.
 -- All of these numbers are in the functions below. The running totals are kept by triggers, in persistable_total; to
 -- empty a space use `delete`, and if a total is ever in doubt, running this file again counts afresh.
--- Not here: link keys, live push (the client asks persistable_pulse every few seconds), and an owner's
+-- Not here: live push (the client asks persistable_pulse every few seconds), and an owner's
 -- secret. The owner is whoever can open the SQL editor:
 --   delete from public.persistable_objects where space = '…';                       -- a whole space
 --   delete from public.persistable_objects where space = '…' and collection = '…';  -- one collection
@@ -159,6 +159,33 @@ begin
   if v_origin is not null and p_space ~ '^https?://' and p_space <> v_origin then perform public.persistable_no(403, 'this space belongs to another site'); end if;
   return substr(encode(sha256(convert_to(auth.uid()::text || E'\n' || p_space, 'UTF8')), 'hex'), 1, 32);
 end $$;
+
+-- Where a request is: the space as sent (checked by persistable_who), or, when it carries a key, a circle in it: the
+-- space, a line break and the circle's name, the first 20 bytes of SHA-256 over 'persistable read key', a line break
+-- and the key, in hex. worker.js names circles the same way (tests/circle.mjs fixes the value for one key), and a line
+-- break cannot be sent in a space's name, so a circle never meets a space someone named.
+create or replace function public.persistable_place(p json)
+returns text language plpgsql stable set search_path = '' as $$
+declare v_space text := public.persistable_str(p->'space'); v_key text;
+begin
+  perform public.persistable_who(v_space);
+  if p->'key' is null or json_typeof(p->'key') = 'null' then return v_space; end if;
+  v_key := public.persistable_str(p->'key');
+  if v_key is null or v_key !~ '^[A-Za-z0-9_-]{16,200}$' then perform public.persistable_no(400, 'a key is 16 to 200 letters, digits, - and _'); end if;
+  return v_space || E'\n' || substr(encode(sha256(convert_to('persistable read key' || E'\n' || v_key, 'UTF8')), 'hex'), 1, 40);
+end $$;
+
+-- who the caller is in a place: one person is a different owner in every space, and in every circle
+create or replace function public.persistable_owner(p_place text)
+returns text language sql stable set search_path = '' as $$
+  select substr(encode(sha256(convert_to(auth.uid()::text || E'\n' || p_place, 'UTF8')), 'hex'), 1, 32);
+$$;
+
+-- in a circle everyone holding the key is trusted: anyone may change `data` or delete, as with worker.js
+create or replace function public.persistable_trusted(p json)
+returns boolean language sql immutable set search_path = '' as $$
+  select p->'key' is not null and json_typeof(p->'key') <> 'null';
+$$;
 
 create or replace function public.persistable_name(p_collection text)
 returns void language plpgsql volatile set search_path = '' as $$
@@ -303,7 +330,7 @@ begin
   end if;
 end $$;
 
-revoke all on function public.persistable_no(int, text), public.persistable_now(), public.persistable_ask(json, int), public.persistable_who(text), public.persistable_name(text),
+revoke all on function public.persistable_no(int, text), public.persistable_now(), public.persistable_ask(json, int), public.persistable_who(text), public.persistable_place(json), public.persistable_owner(text), public.persistable_trusted(json), public.persistable_name(text),
   public.persistable_id(text), public.persistable_part(json), public.persistable_merge(json, json), public.persistable_json(public.persistable_objects), public.persistable_hold(text),
   public.persistable_spend(int), public.persistable_allow(int), public.persistable_take(), public.persistable_plain(), public.persistable_room(bigint, boolean, int), public.persistable_str(json),
   public.persistable_weight(text, text, text, text, int), public.persistable_count()
@@ -315,7 +342,7 @@ create or replace function public.persistable_me(json)
 returns json language plpgsql security definer set search_path = '' stable as $$
 begin
   perform public.persistable_ask($1, 4096);
-  return json_build_object('id', public.persistable_who(public.persistable_str($1->'space')));
+  return json_build_object('id', public.persistable_owner(public.persistable_place($1)));
 end $$;
 
 -- A collection, a page at a time: about a megabyte of objects, oldest first, and where to go on from if there are
@@ -327,8 +354,8 @@ declare v_space text; v_collection text; v_after json := $1->'after'; v_c bigint
         v_rows json; v_kept bigint; v_all bigint; v_last_c bigint; v_last_i text;
 begin
   perform public.persistable_ask($1, 4096);
-  v_space := public.persistable_str($1->'space'); v_collection := public.persistable_str($1->'collection');
-  perform public.persistable_who(v_space); perform public.persistable_name(v_collection);
+  v_space := public.persistable_place($1); v_collection := public.persistable_str($1->'collection');
+  perform public.persistable_name(v_collection);
   if v_after is not null and json_typeof(v_after) <> 'null' then
     if json_typeof(v_after) <> 'array' or coalesce(v_after->>0, '') !~ '^[0-9]{1,18}$' or public.persistable_str(v_after->1) is null then
       perform public.persistable_no(400, 'after is the next from the page before');
@@ -355,8 +382,8 @@ returns json language plpgsql security definer set search_path = '' stable as $$
 declare v_space text; v_collection text; v_id text;
 begin
   perform public.persistable_ask($1, 4096);
-  v_space := public.persistable_str($1->'space'); v_collection := public.persistable_str($1->'collection'); v_id := public.persistable_str($1->'id');
-  perform public.persistable_who(v_space); perform public.persistable_name(v_collection); perform public.persistable_id(v_id);
+  v_space := public.persistable_place($1); v_collection := public.persistable_str($1->'collection'); v_id := public.persistable_str($1->'id');
+  perform public.persistable_name(v_collection); perform public.persistable_id(v_id);
   return (select public.persistable_json(o) from public.persistable_objects o where o.space = v_space and o.collection = v_collection and o.id = v_id);
 end $$;
 
@@ -368,8 +395,8 @@ declare v_space text; v_collection text; v_body json; v_who text;
 begin
   perform public.persistable_plain();
   perform public.persistable_ask($1, 131072);
-  v_space := public.persistable_str($1->'space'); v_collection := public.persistable_str($1->'collection'); v_body := $1->'body';
-  v_who := public.persistable_who(v_space);
+  v_space := public.persistable_place($1); v_collection := public.persistable_str($1->'collection'); v_body := $1->'body';
+  v_who := public.persistable_owner(v_space);
   perform public.persistable_name(v_collection);
   if json_typeof(v_body) is distinct from 'object' then perform public.persistable_no(400, 'data and open must be objects'); end if;
   if coalesce(json_typeof(v_body->'id'), 'null') not in ('string', 'null') or coalesce(json_typeof(v_body->'parent'), 'null') not in ('string', 'null') then
@@ -414,8 +441,8 @@ declare v_space text; v_collection text; v_id text; v_parts json; v_who text; v_
 begin
   perform public.persistable_plain();
   perform public.persistable_ask($1, 131072);
-  v_space := public.persistable_str($1->'space'); v_collection := public.persistable_str($1->'collection'); v_id := public.persistable_str($1->'id'); v_parts := $1->'parts';
-  v_who := public.persistable_who(v_space);
+  v_space := public.persistable_place($1); v_collection := public.persistable_str($1->'collection'); v_id := public.persistable_str($1->'id'); v_parts := $1->'parts';
+  v_who := public.persistable_owner(v_space);
   perform public.persistable_name(v_collection); perform public.persistable_id(v_id);
   if json_typeof(v_parts) is distinct from 'object' then perform public.persistable_no(400, 'data and open must be objects'); end if;
   -- a part that was sent, whatever it was sent as: null and "words" are refused below, not passed over
@@ -436,7 +463,7 @@ begin
     exit when v_try = 2 and v_was.mark = v_seen;
     v_seen := v_was.mark;
     if not (v_has_data or v_has_open) then perform public.persistable_no(400, 'send data, open or both'); end if;
-    if v_has_data and v_was.owner <> v_who then perform public.persistable_no(403, 'only whoever created this can change its data'); end if;
+    if v_has_data and v_was.owner <> v_who and not public.persistable_trusted($1) then perform public.persistable_no(403, 'only whoever created this can change its data'); end if;
     v_data := case when v_has_data then public.persistable_merge(v_was.data, v_sent_data) else v_was.data end;
     v_open := case when v_has_open then public.persistable_merge(v_was.open, v_sent_open) else v_was.open end;
     -- the open part is anyone's to change, so it has a small limit of its own: nobody can pad it until the author's own words no longer fit
@@ -476,13 +503,13 @@ declare v_space text; v_collection text; v_id text; v_who text; v_owner text;
 begin
   perform public.persistable_plain();
   perform public.persistable_ask($1, 4096);
-  v_space := public.persistable_str($1->'space'); v_collection := public.persistable_str($1->'collection'); v_id := public.persistable_str($1->'id');
-  v_who := public.persistable_who(v_space);
+  v_space := public.persistable_place($1); v_collection := public.persistable_str($1->'collection'); v_id := public.persistable_str($1->'id');
+  v_who := public.persistable_owner(v_space);
   perform public.persistable_name(v_collection); perform public.persistable_id(v_id);
   perform public.persistable_hold(v_space);
   select owner into v_owner from public.persistable_objects where space = v_space and collection = v_collection and id = v_id;
   if not found then perform public.persistable_no(404, 'missing'); end if;
-  if v_owner <> v_who then perform public.persistable_no(403, 'only whoever created this can delete it'); end if;
+  if v_owner <> v_who and not public.persistable_trusted($1) then perform public.persistable_no(403, 'only whoever created this can delete it'); end if;
   perform public.persistable_take();
   delete from public.persistable_objects where space = v_space and collection = v_collection and id = v_id;   -- its children go with it
 end $$;
@@ -495,8 +522,7 @@ returns json language plpgsql security definer set search_path = '' stable as $$
 declare v_space text;
 begin
   perform public.persistable_ask($1, 4096);
-  v_space := public.persistable_str($1->'space');
-  perform public.persistable_who(v_space);
+  v_space := public.persistable_place($1);
   return coalesce((select json_object_agg(c.collection, c.n || ':' || c.latest || ':' || c.total) from (
     select collection, count(*) as n, max(updated) as latest, sum(updated) as total from public.persistable_objects where space = v_space group by collection) c), '{}'::json);
 end $$;

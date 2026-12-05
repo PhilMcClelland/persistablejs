@@ -42,5 +42,15 @@ await step('a keyed page: someone else\'s link is used for that visit and does n
   const back = client({ key: 'link' }, '', mine); if (back.key !== own) throw new Error('the remembered circle was replaced: ' + back.key);
 });
 await step('with no secure random numbers the client stops, and makes no guessable key', async () => { let threw = false; try { client({ key: 'link' }, '', {}, true); } catch (e) { threw = /secure random/.test(e.message); } if (!threw) throw new Error('a key was made anyway'); });
+await step('the Supabase store names a circle the same way (checked on the stand-in for a project)', async () => {
+  const sb = await import('./mock-supabase.mjs'), ctx = { fetch: sb.default, console, crypto: webcrypto, TextEncoder, Uint8Array, Math, JSON, Promise, Error, String, Array, Object, setTimeout, clearTimeout, setInterval, clearInterval,
+    location: { origin: 'https://proto.example', href: 'https://proto.example/', hash: '' }, history: { state: null, replaceState() {} } };
+  ctx.globalThis = ctx; ctx.window = ctx;
+  vm.runInNewContext(fs.readFileSync(path.join(here, '..', 'persistable.js'), 'utf8'), ctx);
+  vm.runInNewContext(fs.readFileSync(path.join(here, '..', 'stores', 'supabase.js'), 'utf8'), ctx);
+  const m = {}, db = ctx.Persistable({ store: 'supabase', url: 'https://mock.supabase.co', apiKey: 'k', space: 'circle-test', key: KEY, fetch: sb.default, storage: { getItem: k => m[k] ?? null, setItem: (k, v) => { m[k] = v; } } });
+  await db.collection('notes').create({ text: 'in the circle' });
+  if (!sb.spaces().has('circle-test\n' + CIRCLE)) throw new Error('not kept under the shared name: ' + JSON.stringify([...sb.spaces()]));
+});
 console.log(failed ? '\n' + failed + ' check(s) failed.' : '\nAll circle checks passed.');
 process.exit(failed ? 1 : 0);

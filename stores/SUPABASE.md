@@ -48,7 +48,7 @@ Ask before setting this up. It keeps a free project running that would otherwise
 
 ## What to tell the person
 
-- Anyone who has the page can read the space and add to it: the publishable key is in the page, and a space's name is the only thing between one prototype's data and another's. By default that name is the page's address, which anyone can guess. This store has no link keys yet; for data that should stay among the people sent a link, use the Worker.
+- Anyone who has the page can read the space and add to it: the publishable key is in the page, and a space's name is the only thing between one prototype's data and another's. By default that name is the page's address, which anyone can guess. With `key: 'link'` the data stays among the people sent the link, as with the Worker: each circle is a separate space, named after a hash of its key.
 - The one rule is enforced by the database, not the page: only whoever created an object can change its `data` or delete it; anyone can change its `open` part.
 - "A person" is a browser. Each one is signed in anonymously, which makes a user row in the project. Clearing site data makes someone a new person, who can no longer change what they made before.
 - CAPTCHA is not supported: the client sends no CAPTCHA token, so with Supabase's CAPTCHA protection on, every sign-in is refused. Leave it off in this project.
