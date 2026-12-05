@@ -183,6 +183,7 @@ end $$;
 
 -- A token from the page's own site, checked as worker.js checks one: HS256 with the store's token_secret, at most an
 -- hour long, for this space, saying who the person is (sub) unless it is the owner's. The answer: { person, read, owner }.
+-- (sub's length is counted as JavaScript counts it, where a character past U+FFFF is two.)
 create or replace function public.persistable_token(p_token text, p_space text)
 returns json language plpgsql stable set search_path = '' as $$
 declare v_secret text; v_parts text[]; v_head bytea; v_body bytea; v_mark bytea; v_said json; v_claim json; v_now numeric := extract(epoch from clock_timestamp());
@@ -214,7 +215,7 @@ begin
   v_owner := coalesce((v_claim->>'owner')::boolean, false); v_read := coalesce((v_claim->>'read')::boolean, false);
   if (v_claim->'sub' is not null and json_typeof(v_claim->'sub') <> 'null') or not v_owner then
     begin v_sub := case when json_typeof(v_claim->'sub') = 'string' then v_claim->>'sub' end; exception when others then v_sub := null; end;
-    if v_sub is null or v_sub = '' or char_length(v_sub) > 200 or v_sub ~ '[\x01-\x1f]' then perform public.persistable_no(401, 'a token says who the person is (sub), in up to 200 characters'); end if;
+    if v_sub is null or v_sub = '' or char_length(v_sub) + (select count(*) from regexp_matches(v_sub, '[\U00010000-\U0010FFFF]', 'g')) > 200 or v_sub ~ '[\x01-\x1f]' then perform public.persistable_no(401, 'a token says who the person is (sub), in up to 200 characters'); end if;
   end if;
   return json_build_object('person', v_sub, 'read', v_read and not v_owner, 'owner', v_owner);
 end $$;

@@ -14,8 +14,7 @@ const merge = (into, patch) => { const out = { ...into }; for (const k of Object
 const name = c => { if (typeof c !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(c)) no(400, 'a collection name is up to 40 lower-case letters, digits, - and _, starting with a letter or digit'); };
 const ident = i => { if (typeof i !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(i)) no(400, 'an id is up to 80 letters, digits, . - and _, starting with a letter or digit'); };
 const inColl = (s, c) => [...rows.entries()].filter(([k]) => k.startsWith(s + SEP + c + SEP)).map(([, o]) => o);
-function who(uid, space, origin) {
-  if (!uid) no(401, 'sign in first (an anonymous sign-in counts)');
+function who(space, origin) {
   if (typeof space !== 'string' || !space || space.length > 200 || /[\u0001-\u001f]/.test(space)) no(404, 'no such address');
   if (origin && /^https?:\/\//.test(space) && space !== origin) no(403, 'this space belongs to another site');
 }
@@ -24,6 +23,43 @@ function place(space, key) {
   if (key === undefined || key === null) return space;
   if (typeof key !== 'string' || !/^[A-Za-z0-9_-]{16,200}$/.test(key)) no(400, 'a key is 16 to 200 letters, digits, - and _');
   return space + '\n' + crypto.createHash('sha256').update('persistable read key\n' + key).digest('hex').slice(0, 40);
+}
+/* a token, checked as persistable_token does: { person, read, owner } */
+export const env = { TOKEN_SECRET: '' };
+const salt = crypto.randomBytes(32);
+function told(token, space) {
+  const secret = env.TOKEN_SECRET || '', bad = () => no(401, 'that is not a token this store signed');
+  if (secret.length < 32) no(403, 'this store takes no tokens');
+  const parts = String(token).split('.');
+  if (String(token).length > 2000 || parts.length !== 3) bad();
+  const un = t => /^[A-Za-z0-9_-]+$/.test(t) && t.length % 4 !== 1 ? Buffer.from(t, 'base64url') : null, json = b => { try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(b)); } catch (_) { return null; } };
+  const head = un(parts[0]), body = un(parts[1]), mark = un(parts[2]);
+  if (!head || !body || !mark || mark.length !== 32) bad();
+  const said = json(head); if (!plain(said) || said.alg !== 'HS256') bad();
+  if (!crypto.timingSafeEqual(crypto.createHmac('sha256', secret).update(parts[0] + '.' + parts[1]).digest(), mark)) bad();
+  const c = json(body), now = Date.now() / 1000; if (!plain(c)) bad();
+  if (typeof c.exp !== 'number' || !Number.isFinite(c.exp)) no(401, 'a token says when it runs out (exp)');
+  if (c.exp <= now) no(401, 'this token has run out');
+  if (c.exp > now + 3600 + 60) no(401, 'a token lasts an hour at most');
+  if ('nbf' in c && (typeof c.nbf !== 'number' || c.nbf > now + 60)) no(401, 'this token is not good yet');
+  if (typeof c.space !== 'string' || c.space !== space) no(403, 'this token is for another space');
+  if (('owner' in c && typeof c.owner !== 'boolean') || ('read' in c && typeof c.read !== 'boolean')) no(401, 'owner and read are true or false');
+  const isOwner = c.owner === true;
+  if (c.sub != null || !isOwner) { if (typeof c.sub !== 'string' || !c.sub || [...c.sub].length > 200 || /[\u0001-\u001f]/.test(c.sub)) no(401, 'a token says who the person is (sub), in up to 200 characters'); }
+  return { person: c.sub == null ? null : c.sub, read: c.read === true && !isOwner, owner: isOwner };
+}
+/* where a request is, who sent it, and what they may do, as persistable_access says */
+function access(uid, a) {
+  const hasKey = a.key !== undefined && a.key !== null, hasToken = a.token !== undefined && a.token !== null;
+  if (hasKey && hasToken) no(400, 'send a token or a key, not both');
+  if (hasToken) {
+    const t = told(typeof a.token === 'string' ? a.token : '', a.space), where = a.space + '\ntoken';
+    if (t.owner) return { where, me: 'owner', trusted: true, read: false };
+    return { where, me: crypto.createHmac('sha256', salt).update(where + '\nperson\n' + t.person).digest('hex').slice(0, 32), trusted: false, read: t.read };
+  }
+  if (!uid) no(401, 'sign in first (an anonymous sign-in counts), or send a token');
+  const where = place(a.space, a.key);
+  return { where, me: owner(uid, where), trusted: hasKey, read: false };
 }
 const owner = (uid, where) => crypto.createHash('sha256').update(uid + '\n' + where).digest('hex').slice(0, 32);
 const fns = {
@@ -93,8 +129,10 @@ export default async function fetch(address, init = {}) {
   if (init.body && Buffer.byteLength(init.body) > most) return reply(413, { code: 'PT413', message: 'a request can be at most ' + most + ' bytes' });
   try {
     const uid = people.get((headers.get('Authorization') || '').replace(/^Bearer\s+/i, ''));
-    who(uid, body.space, headers.get('Origin'));
-    const where = place(body.space, body.key), out = fns[fn](owner(uid, where), Object.assign({}, body, { space: where, trusted: body.key != null }));
+    who(body.space, headers.get('Origin'));
+    const at = access(uid, body);
+    if (at.read && (fn === 'create' || fn === 'patch' || fn === 'remove')) no(403, 'this token only reads');
+    const out = fns[fn](at.me, Object.assign({}, body, { space: at.where, trusted: at.trusted }));
     return out === undefined ? reply(204) : reply(200, out);
   } catch (e) { if (e instanceof No) return reply(e.status, { code: 'PT' + e.status, message: e.message }); throw e; }
 }

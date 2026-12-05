@@ -20,7 +20,7 @@ This is the contract. A page written against it runs unchanged on every store, a
 - A page on one site cannot use a space named after another site.
 - The same limits: `data` 100 KB, `open` 8 KB, 32 levels deep, 2000 objects and 16 MB to a collection, 50 collections to a space. The Worker measures what it stores and Supabase what was sent, so the edge can differ by a few bytes.
 - A refusal is an `Error` with `status` (400, 401, 403, 404, 409, 413; Supabase also answers 429, "try again", when a person or the store has written too much in a minute) and `detail`.
-- The same ways in. No key: the space is named after the page's origin (or `space`), and the one rule holds. A key: a circle, which every store names the same way, after a hash of the key (`tests/circle.mjs` fixes the value for one key), so the name cannot be turned back into the key; inside it everyone is trusted. A token from the page's own site: the space and person it names, with the one rule. Read keys were removed in 0.3.0 and are refused, never ignored. (Supabase has no tokens yet; they are being added.)
+- The same ways in. No key: the space is named after the page's origin (or `space`), and the one rule holds. A key: a circle, which every store names the same way, after a hash of the key (`tests/circle.mjs` fixes the value for one key), so the name cannot be turned back into the key; inside it everyone is trusted. A token from the page's own site: the space and person it names, with the one rule. Read keys were removed in 0.3.0 and are refused, never ignored.
 - The same events. `subscribe` hands over each create, update and delete on every store. A store that pushes says what changed; for one that polls, and for any store after a break in the line, the client reads the collection again and works out what changed. `db.watch` is the low-level signal: it always gets the collection's name, and `what` only when the store said it.
 
 ## Where they differ
@@ -31,11 +31,11 @@ The session store is left out of the table: it keeps one tab's objects in `sessi
 | --- | --- | --- |
 | Where the data is | Your Cloudflare account | Your Postgres |
 | Setup | One deploy | A project, a setting and one SQL file |
-| A person is | A secret the browser makes up | An anonymous sign-in |
+| A person is | A secret the browser makes up | An anonymous sign-in (with a token, none) |
 | Changes arrive | Pushed, at once, saying what changed | Asked for every few seconds, saying which collection |
 | Link keys | Yes | Yes |
-| Tokens from your own site | Yes | No (`token` is refused) |
-| The owner's way in | `ADMIN_SECRET` | The SQL editor |
+| Tokens from your own site | Yes | Yes |
+| The owner's way in | `ADMIN_SECRET`, or an owner's token | An owner's token, or the SQL editor |
 | Closing it to other websites | `ALLOW_ORIGINS` | Not available |
 | How many spaces | No limit | 200000 objects and 200 MB in all |
 | Writes in a minute | No limit | 10 MB a person; past 100 MB in all, only light writers go on |
@@ -47,7 +47,7 @@ A store that polls costs one full read of a collection for each change to it whi
 
 The aim is that the store does not matter: a page written for one runs unchanged on every other. A new store therefore does everything in "What every store does", including the ways in (keys and tokens) and telling the client what changed, preferably over a connection it keeps open. If its backend cannot do something, that belongs in the client for every store, not in a refusal from this one. `AGENTS.md`, "Working on this repo itself", has the full list.
 
-A store is a function `(opt, kit) => store`. `opt` is what the page passed to `Persistable`. `kit` has `space`, `storage` (`getItem`, `setItem`), `fetch`, `random(n)` (hex of `n` random bytes), `mark(up)`, which the store calls with `true` when its backend answers (even with a refusal) and `false` when it does not, and `key()`, the circle's key or `null`. The client works out the key (the link, the address bar, `adopt`, `fresh`) the same for every store; a store that takes keys says `keys: true` and sends `kit.key()` with each request, and its backend names the circle from it (see "What every store does").
+A store is a function `(opt, kit) => store`. `opt` is what the page passed to `Persistable`. `kit` has `space`, `storage` (`getItem`, `setItem`), `fetch`, `random(n)` (hex of `n` random bytes), `mark(up)`, which the store calls with `true` when its backend answers (even with a refusal) and `false` when it does not, and `key()`, the circle's key or `null`. The client works out the key (the link, the address bar, `adopt`, `fresh`) the same for every store; a store that takes keys says `keys: true` and sends `kit.key()` with each request, and its backend names the circle from it (see "What every store does"). With a token, `kit.token` is the client's token handling (otherwise `null`): `kit.token.get()` gives the token in hand, or a new one from the site (`{ token, space, ... }`; use its `space`, not `kit.space`), and after each answer `kit.token.heard(t, status, refused)` says whether to ask once more with a new one (`get(t.token)`). It renews tokens before they run out and rests when the site or the store keeps refusing, the same for every store. A store that takes tokens says `token: true`, and gives `told: kit.token.get` and `says: kit.token.says`, so `db.ready()`, `db.space`, `db.readOnly` and `db.name` work.
 
 The store returns:
 
@@ -62,7 +62,7 @@ The store returns:
   // one of these two, or neither (then watch() does nothing):
   listen(ear),                // push: call ear.state(true|false) as the line comes and goes and ear.change(name, what) for each change; return a stop function
   pulse(),                    // -> Promise<{ [collection]: anything that differs when the collection has changed }>
-  // optional: keys (true: this store sends kit.key()), readOnly
+  // optional: keys (true: this store sends kit.key()), token, told and says (with kit.token), readOnly
 }
 ```
 

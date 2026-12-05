@@ -20,7 +20,7 @@ A key keeps strangers out; it does not make the data private. Anyone given the l
 
 Use it when one prototype goes in front of several audiences who should not see each other's data, or when the people using it should appear under the names your site already has for them.
 
-**Once, for the store.** Make a random secret of 32 characters or more (`openssl rand -hex 32`), keep it in an env file that git ignores, and set it on the Worker with `npx wrangler@4 secret put TOKEN_SECRET`, which asks for the value and keeps it out of the command. Give the same value to your site's server as a secret of its own. Make it a new one, used for nothing else: not a secret your site already signs other things with. A store with no `TOKEN_SECRET` refuses every token.
+**Once, for the store.** Make a random secret of 32 characters or more (`openssl rand -hex 32`), keep it in an env file that git ignores, and set it on the store: on the Worker with `npx wrangler@4 secret put TOKEN_SECRET`, or on Supabase as in [stores/SUPABASE.md](../stores/SUPABASE.md#tokens), which keeps it out of the command. Give the same value to your site's server as a secret of its own. Make it a new one, used for nothing else: not a secret your site already signs other things with. A store with no `TOKEN_SECRET` refuses every token.
 
 **On your server.** Add one address that answers with a token, after your own check that the visitor is let in. Copy [`token.mjs`](../token.mjs) next to your server's code; it is one ES module that runs in a Cloudflare Worker and in Node 20 or later, imports nothing, and reads no arguments or environment, so it can be bundled:
 

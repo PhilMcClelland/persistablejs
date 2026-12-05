@@ -14,7 +14,7 @@
    How it differs from the Worker. People are signed in anonymously (no account, no redirect), and the session is kept
    in localStorage under "persistable.supabase.<url>". There is no live connection: the client asks every few seconds
    which collections changed, so watch() hears a collection's name without what changed in it; subscribe() still hands
-   over each change, which the client works out by reading the collection again. Keys (circles) work as with the Worker; tokens do not yet. Values are kept as the text that was sent, so a number too big for a page (1e400) reads
+   over each change, which the client works out by reading the collection again. Keys (circles) and tokens work as with the Worker; with a token nobody signs in. Values are kept as the text that was sent, so a number too big for a page (1e400) reads
    back as Infinity, where the Worker would have stored null. Talks to the project over plain HTTPS; no SDK. */
 (function (root) {
   'use strict';
@@ -24,7 +24,7 @@
   Persistable.stores.supabase = function (opt, kit) {
     /* the dashboard shows the address in several forms (with /rest/v1/ on the end, for one); only the origin is wanted */
     var url = String(opt.url || '').trim().replace(/^(https?:\/\/[^\/?#]+).*$/i, '$1'), apiKey = opt.apiKey;
-    var space = kit.space, box = kit.storage, mark = kit.mark, SLOT = 'persistable.supabase.' + url;
+    var space = kit.space, tix = kit.token, box = kit.storage, mark = kit.mark, SLOT = 'persistable.supabase.' + url;
     if (!url || !apiKey) throw new Error('persistable supabase: url and apiKey are required');
     /* the session token rides on every request, so over plain http anyone on the way could read it and act as this person.
        A project on this machine (the Supabase CLI serves one over http) is the exception */
@@ -103,8 +103,21 @@
 
     /* ---- the database: seven functions, each given one value that names the space; the table itself cannot be read directly ---- */
     function call(fn, args, what) {
+      var wait = fn === 'list' ? 120000 : 30000, rpc = '/rest/v1/rpc/persistable_' + fn;
+      /* With a token from the page's own site, nobody signs in: the token says the space and the person, and goes with
+         the publishable key alone, so a refusal (401) can only be the token's, and the site is asked for another. */
+      if (tix) {
+        var go = function (refused) {
+          return tix.get(refused).then(function (t) {
+            return ask(rpc, {}, Object.assign({ space: t.space, token: t.token }, args), wait).then(function (r) {
+              return tix.heard(t, r.status, refused) ? go(t.token) : r;
+            });
+          });
+        };
+        return go().then(function (r) { if (!r.ok) throw refused(what, r); return r.json; });
+      }
       /* the whole request is one value, which the function measures before it looks inside */
-      var send = function (s) { return ask('/rest/v1/rpc/persistable_' + fn, { Authorization: 'Bearer ' + s.access }, Object.assign(kit.key() ? { space: space, key: kit.key() } : { space: space }, args), fn === 'list' ? 120000 : 30000); };
+      var send = function (s) { return ask(rpc, { Authorization: 'Bearer ' + s.access }, Object.assign(kit.key() ? { space: space, key: kit.key() } : { space: space }, args), wait); };
       return signedIn().then(send).then(function (r) {
         /* the project no longer takes this token though it had time left (a signing key changed, say): renew it once and ask again */
         if (r.status !== 401 || !session) return r;
@@ -113,7 +126,11 @@
     }
     return {
       keys: true,   // the key goes with every request, and the project names the circle from it
-      me: function () { return call('me', {}, 'whoami'); },
+      token: true,   // and so does a token: the project checks it as worker.js does
+      told: tix ? function () { return tix.get(); } : undefined,
+      says: tix ? tix.says : undefined,
+      /* with a token, the person's name is the one the site put in it, as with the Worker */
+      me: function () { return call('me', {}, 'whoami').then(function (me) { var h = tix && tix.held(); if (me && h && h.name !== null) me.name = h.name; return me; }); },
       /* a collection comes a page at a time (about a megabyte), so that a big one is never held whole by the database */
       list: function (name) {
         var all = [], turn = function (after, left) {

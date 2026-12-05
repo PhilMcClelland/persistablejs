@@ -26,6 +26,10 @@ const step = async (name, fn) => { try { await fn(); console.log('  ok   ' + nam
 const refuses = async (what, status, fn) => { let why = null; try { await fn(); } catch (e) { why = e || {}; } if (why === null) throw new Error(what + ' was allowed, and should not be'); if (why.status !== status) throw new Error(what + ' failed for the wrong reason: ' + why.message); };
 const wait = ms => new Promise(r => setTimeout(r, ms)), lag = worker ? (mock ? 50 : 1500) : (mock ? 700 : 3000);   // how long a change is given to arrive: pushed by the Worker, asked for elsewhere
 const at = path => url.replace(/\/+$/, '') + '/v1/s/' + encodeURIComponent(space) + '/' + path;
+/* a Supabase function called with the publishable key alone, as a page with a token calls it */
+const rpc = (fn, body) => fetch(url.replace(/^(https?:\/\/[^\/?#]+).*$/i, '$1') + '/rest/v1/rpc/persistable_' + fn, { method: 'POST', headers: { apikey: apiKey, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+/* a token sent as it is, past the client (which turns many bad ones away itself): the status the store answers with */
+const sendToken = async t => (worker ? await fetch(at('things') + '?token=' + encodeURIComponent(t)) : await rpc('list', { space, token: t, collection: 'things' })).status;
 
 console.log('Persistable.js (' + store + '): ' + url + '\nspace: ' + space);
 if (worker) await step('the address answers as Persistable.js', async () => { const r = await fetch(url.replace(/\/+$/, '') + '/'); const j = await r.json(); if (j.service !== 'persistable') throw new Error('unexpected answer: ' + JSON.stringify(j)); });
@@ -85,24 +89,47 @@ await step('with the key, someone else can delete it', async () => { await thing
 if (worker) await step('a read key is refused, not ignored (removed in 0.3.0)', async () => { const r = await fetch(url.replace(/\/+$/, '') + '/v1/s/' + encodeURIComponent(space) + '/things?r=' + 'a'.repeat(40)); if (r.status !== 400) throw new Error('expected 400, got ' + r.status + ': is this store older than 0.3.0?'); });
 await step('the client refuses a short key', async () => { let why = null; try { person({ key: 'short' }); } catch (e) { why = e; } if (!why || !/16 to 200/.test(why.message)) throw new Error('a short key was taken'); });
 if (worker) await step('a short key is refused by the store', async () => { const r = await fetch(url.replace(/\/+$/, '') + '/v1/s/' + encodeURIComponent(space) + '/things?k=short'); if (r.status !== 400) throw new Error('expected 400, got ' + r.status); });
-if (!worker) {   // tokens on Supabase: being added (docs/stores.md)
-  console.log(failed ? '\n' + failed + ' check(s) failed. See stores/SUPABASE.md.' : '\nAll checks passed.');
-  process.exit(failed ? 1 : 0);
-}
+if (!worker) await step('without a sign-in or a token, the project refuses every function', async () => {
+  for (const fn of ['me', 'list', 'get', 'create', 'patch', 'remove', 'pulse']) { const r = await rpc(fn, { space, collection: 'things', id: 'x', body: { data: {} }, parts: { data: {} } }); if (r.status !== 401) throw new Error(fn + ': expected 401, got ' + r.status); }
+});
 // tokens: a site vouching for its visitors. Checked in full when TOKEN_SECRET is in the environment (the same value the store has); otherwise only that a made-up one is turned away.
 if (mock) stand.env.TOKEN_SECRET = process.env.TOKEN_SECRET = 'made-up-for-the-mock-' + 'x'.repeat(24);
 const SECRET = process.env.TOKEN_SECRET, { token } = await import(path.join(here, 'token.mjs'));
-await step('a token the store did not sign is refused', async () => { const t = await token('not-the-store-s-secret-' + 'x'.repeat(24), { space, person: 'nobody' }), r = await fetch(at('things') + '?token=' + t); if (r.status !== 401 && r.status !== 403) throw new Error('expected 401 (or 403 from a store with no TOKEN_SECRET), got ' + r.status); });
+await step('a token the store did not sign is refused', async () => { const status = await sendToken(await token('not-the-store-s-secret-' + 'x'.repeat(24), { space, person: 'nobody' })); if (status !== 401 && status !== 403) throw new Error('expected 401 (or 403 from a store with no TOKEN_SECRET), got ' + status); });
 if (!SECRET) console.log('  --   tokens not checked further: to check them, put the store\'s TOKEN_SECRET in the environment (docs/access.md)');
 else {
-  const by = (who, more) => ctx.Persistable({ url, fetch, WebSocket: null, token: () => token(SECRET, Object.assign({ space, person: who }, more)) }), eve = by('eve', { name: 'Eve' }), fay = by('fay');
+  const by = (who, more) => ctx.Persistable(Object.assign({ url, fetch, WebSocket: null, token: () => token(SECRET, Object.assign(who === null ? { space } : { space, person: who }, more)) }, worker ? {} : { store, apiKey, poll: mock ? 250 : 1000 })), eve = by('eve', { name: 'Eve' }), fay = by('fay');
   let theirs;
   await step('with a token, the store takes the site\'s word for the space and the person', async () => { await eve.ready(); const me = await eve.me(), again = await by('eve').me(); if (eve.space !== space || me.name !== 'Eve' || me.id !== again.id || me.id === (await fay.me()).id) throw new Error('unexpected: ' + JSON.stringify(me)); });
   await step('a space reached by token is its own', async () => { theirs = await things(eve).create({ label: 'by token' }); const inside = await things(fay).list(), outside = await things(person()).list(); if (inside.length !== 1 || outside.some(o => o.id === theirs.id)) throw new Error('inside ' + inside.length + ', outside ' + outside.length); });
   await step('with a token, someone else still cannot change its data or delete it', async () => { await refuses('changing another person\'s data', 403, () => things(fay).update(theirs.id, { label: 'hijacked' })); await refuses('deleting another person\'s object', 403, () => things(fay).remove(theirs.id)); });
-  await step('a token for another space is refused here', async () => { const t = await token(SECRET, { space: space + '-other', person: 'eve' }), r = await fetch(at('things') + '?token=' + t); if (r.status !== 403) throw new Error('expected 403, got ' + r.status); });
+  /* every store reads a token by the same rules: each of these is turned away, with the same status */
+  const crypto = await import('node:crypto'), b64 = v => Buffer.from(typeof v === 'string' ? v : JSON.stringify(v)).toString('base64url');
+  const signed = (claim, head = { alg: 'HS256', typ: 'JWT' }, secret = SECRET) => { const top = b64(head) + '.' + b64(claim); return top + '.' + crypto.createHmac('sha256', secret).update(top).digest('base64url'); };
+  const now = Math.floor(Date.now() / 1000), good = { space, sub: 'eve', exp: now + 600 };
+  await step('every store refuses the same bad tokens, with the same status', async () => {
+    const table = [
+      ['signed with another secret', 401, signed(good, undefined, 'x'.repeat(40))],
+      ['not HS256', 401, signed(good, { alg: 'HS512', typ: 'JWT' })],
+      ['no exp', 401, signed({ space, sub: 'eve' })],
+      ['run out', 401, signed(Object.assign({}, good, { exp: now - 5 }))],
+      ['more than an hour', 401, signed(Object.assign({}, good, { exp: now + 7200 }))],
+      ['not good yet (nbf)', 401, signed(Object.assign({}, good, { nbf: now + 600 }))],
+      ['for another space', 403, signed(Object.assign({}, good, { space: space + '-other' }))],
+      ['owner is not true or false', 401, signed(Object.assign({}, good, { owner: 'yes' }))],
+      ['no sub', 401, signed({ space, exp: now + 600 })],
+      ['sub with a control character', 401, signed(Object.assign({}, good, { sub: 'e\u0001ve' }))],
+      ['sub of 201 characters', 401, signed(Object.assign({}, good, { sub: 'e'.repeat(201) }))],
+      ['two parts', 401, signed(good).split('.').slice(0, 2).join('.')],
+    ];
+    const wrong = [];
+    for (const [what, status, t] of table) { const got = await sendToken(t); if (got !== status) wrong.push(what + ': ' + got + ' (expected ' + status + ')'); }
+    if (await sendToken(signed(good)) !== 200) wrong.push('a good token, sent the same way, was not taken');
+    if (wrong.length) throw new Error(wrong.join('; '));
+  });
   await step('a token that only reads cannot write', () => refuses('writing with a read token', 403, () => things(by('gus', { read: true })).create({})));
-  await step('the owner\'s token removes the space', async () => { const t = await token(SECRET, { space, owner: true }), r = await fetch(url.replace(/\/+$/, '') + '/v1/s/' + encodeURIComponent(space) + '?all=1&token=' + t, { method: 'DELETE' }); if (r.status !== 204 || (await things(fay).list()).length) throw new Error('status ' + r.status); });
+  await step('the owner\'s token may change and delete anything', async () => { const boss = by(null, { owner: true }), o = await things(fay).create({ label: 'fay' }), got = await things(boss).update(o.id, { label: 'tidied' }); if (got.data.label !== 'tidied') throw new Error('not changed'); await things(boss).remove(o.id); });
+  if (worker) await step('the owner\'s token removes the space', async () => { const t = await token(SECRET, { space, owner: true }), r = await fetch(url.replace(/\/+$/, '') + '/v1/s/' + encodeURIComponent(space) + '?all=1&token=' + t, { method: 'DELETE' }); if (r.status !== 204 || (await things(fay).list()).length) throw new Error('status ' + r.status); });
 }
-console.log(failed ? '\n' + failed + ' check(s) failed. See SETUP.md.' : '\nAll checks passed.');
+console.log(failed ? '\n' + failed + ' check(s) failed. See ' + (worker ? 'SETUP.md' : 'stores/SUPABASE.md') + '.' : '\nAll checks passed.');
 process.exit(failed ? 1 : 0);

@@ -36,6 +36,17 @@ You need a Supabase project (the free tier is enough) and permission to change i
 
    The calls after that line are the same as with the Worker, with one difference you may notice: this store polls, so a change arrives within about four seconds, not at once. `subscribe` still hands over each create, update and delete: the client reads the collection again and works out what changed. Each deployed prototype gets its own space, named after its origin; pass `space: 'a-name'` to share one between addresses.
 
+## Tokens
+
+Only for a page whose own site hands its visitors tokens ([docs/access.md](../docs/access.md#a-token-from-your-own-site)). Keep the secret in an env file that git ignores (`TOKEN_SECRET=...`, 32 characters or more, `chmod 600`), and set it from there, so it never appears in a command or the shell's history:
+
+```sh
+set -a; . ./token.env; set +a
+psql "$SUPABASE_DB_URL" -v secret="$TOKEN_SECRET" -c "update public.persistable_settings set token_secret = :'secret' where one;"
+```
+
+`SUPABASE_DB_URL` is the connection string from the dashboard (Connect, then Session pooler). The project then checks each token as the Worker does, and a page with a token does not sign in: there is no anonymous user for each visitor. To stop taking tokens, set `token_secret` to null.
+
 ## Keep a quiet project awake (optional)
 
 Supabase pauses a free project after about a week with no activity, and a paused project answers nothing until someone restores it in the dashboard. A prototype that is opened most weeks never notices. For one that may sit untouched, set up the keep-alive: a scheduled Cloudflare Worker that runs one small query every two days. It has no public address and holds only the two public values from step 4.
