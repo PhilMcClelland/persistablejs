@@ -104,8 +104,8 @@ const MAX_TOKEN_LIFE = 3600, CLOCK_SLACK = 60, MAX_TOKEN = 2000, MAX_PERSON = 20
 /* headers the Worker writes for the space to read. Whatever a caller sent under these names is thrown away first. */
 const OURS = ['X-Persistable-Admin', 'X-Persistable-Person', 'X-Persistable-Read', 'X-Persistable-Until'];
 
-/* A circle's name: the first 20 bytes of SHA-256 over a fixed label and its key, in hex. Every store names a circle
-   this way (persistable.js has the same, for stores whose backend cannot hash). Never change the label: existing
+/* A circle's name: the first 20 bytes of SHA-256 over a fixed label and its key, in hex. A store that adds circles
+   should name them the same way (tests/circle.mjs fixes the value for one key). Never change the label: existing
    circles are found by it. It says "read key" because read keys, removed in 0.3.0, were this hash. */
 async function circleOf(key) {
   return hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('persistable read key\n' + key))).slice(0, 40);
