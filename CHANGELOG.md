@@ -2,11 +2,21 @@
 
 Every file says its version in its first line, and a page can ask the client with `Persistable.version`. A deployed store runs whatever `worker.js` it was deployed with. After pulling a change to `worker.js`, deploy again; copy `persistable.js` again when it changes.
 
+## 0.4.1
+
+Fixes from a review of 0.4.0. The client and the Supabase store; redeploying the Worker is not needed. Run the new `stores/supabase.sql` in Supabase projects for the two SQL fixes (pages work against either).
+
+- `subscribe` no longer misses a change made between its first read and the live line coming up (on Supabase, the moment while the Realtime channel joins; and the first ask, where a store polls): the collection is read again once the line is up.
+- A subscriber that passes only `onResync` hears "read it again" for every change again. Under 0.4.0's pushed changes on Supabase it heard nothing, so a page written that way stopped updating.
+- The Supabase store gives up on a Realtime join that never answers (10 seconds) and asks instead.
+- Supabase SQL: the owner checks refuse when either side is missing (`is distinct from`), and a token whose `exp` is too big for Postgres, or whose space holds `\u0000`, is refused with the Worker's status rather than a database error.
+- Docs that still said Supabase had no keys or tokens, or polled, are corrected.
+
 ## 0.4.0
 
 Supabase now does everything the Worker does: circles, tokens, the owner's wide deletes and live changes. To upgrade: redeploy `worker.js`, and run the new `stores/supabase.sql` in each Supabase project (pages on 0.3.0 keep working against it).
 
-- `subscribe` hands over each create, update and delete on every store. When a store can say only that a collection changed (one that polls, like Supabase), or after a break in the line, the client reads the collection again and works out what changed. Before, it called `onResync`. A subscriber that passes only `onResync` is still told to read again; `onResync` otherwise means the read failed.
+- `subscribe` hands over each create, update and delete on every store. When a store can say only that a collection changed (one that polls), or after a break in the line, the client reads the collection again and works out what changed. Before, it called `onResync`. A subscriber that passes only `onResync` is still told to read again; `onResync` otherwise means the read failed.
 - Every write moves `updated` on, even several in the same millisecond (the Worker could repeat one before). `verify.mjs` checks it, and that a subscriber hears each change, on every store.
 - `docs/stores.md`, "What every store does", is now the contract, including the ways in and the events.
 - Supabase has circles (`key: 'link'`, or a fixed key), named as the Worker names them, so the same key is the same circle's name on both.

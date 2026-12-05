@@ -130,7 +130,7 @@ if (worker) await step('a read key is refused, not ignored (removed in 0.3.0)', 
 await step('the client refuses a short key', async () => { let why = null; try { person({ key: 'short' }); } catch (e) { why = e; } if (!why || !/16 to 200/.test(why.message)) throw new Error('a short key was taken'); });
 if (worker) await step('a short key is refused by the store', async () => { const r = await fetch(url.replace(/\/+$/, '') + '/v1/s/' + encodeURIComponent(space) + '/things?k=short'); if (r.status !== 400) throw new Error('expected 400, got ' + r.status); });
 if (!worker) await step('without a sign-in or a token, the project refuses every function', async () => {
-  for (const fn of ['me', 'list', 'get', 'create', 'patch', 'remove', 'pulse']) { const r = await rpc(fn, { space, collection: 'things', id: 'x', body: { data: {} }, parts: { data: {} } }); if (r.status !== 401) throw new Error(fn + ': expected 401, got ' + r.status); }
+  for (const fn of ['me', 'list', 'get', 'create', 'patch', 'remove', 'pulse', 'clear']) { const r = await rpc(fn, { space, collection: 'things', id: 'x', body: { data: {} }, parts: { data: {} } }); if (r.status !== 401) throw new Error(fn + ': expected 401, got ' + r.status); }
 });
 // tokens: a site vouching for its visitors. Checked in full when TOKEN_SECRET is in the environment (the same value the store has); otherwise only that a made-up one is turned away.
 if (mock) stand.env.TOKEN_SECRET = process.env.TOKEN_SECRET = 'made-up-for-the-mock-' + 'x'.repeat(24);
@@ -161,6 +161,9 @@ else {
       ['sub with a control character', 401, signed(Object.assign({}, good, { sub: 'e\u0001ve' }))],
       ['sub of 201 characters', 401, signed(Object.assign({}, good, { sub: 'e'.repeat(201) }))],
       ['two parts', 401, signed(good).split('.').slice(0, 2).join('.')],
+      ['alg none, unsigned', 401, b64({ alg: 'none', typ: 'JWT' }) + '.' + b64(good) + '.'],
+      ['read is not true or false', 401, signed(Object.assign({}, good, { read: 'yes' }))],
+      ['over 2000 characters', 401, signed(Object.assign({}, good, { pad: 'x'.repeat(2100) }))],
     ];
     const wrong = [];
     for (const [what, status, t] of table) { const got = await sendToken(t); if (got !== status) wrong.push(what + ': ' + got + ' (expected ' + status + ')'); }

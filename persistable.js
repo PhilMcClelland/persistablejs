@@ -1,4 +1,4 @@
-/*! Persistable.js 0.4.0 client · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
+/*! Persistable.js 0.4.1 client · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
 /* Persistable.js: a shared JSON object store for prototypes, behind one script tag.
    This is the browser client: one interface, whichever store the objects are kept in. The store it comes with is
    worker.js in the same repo (PhilMcClelland/persistablejs), deployed once to the host's own Cloudflare account, with
@@ -74,7 +74,7 @@
    Vouched for by your own site. When the page is on a site that already knows who its visitors are, its server can
    say so, and the store then takes the site's word for which space a visitor is in and who they are:
      token: () => fetch('/api/token').then(r => r.text())    a function that gets a token from your server
-   The Worker only, and not with key or space: the token says both. Your server signs the token with the
+   Not with key or space: the token says both. Your server signs the token with the
    secret it shares with the store (token.mjs in the persistablejs repo does it; docs/access.md has the whole of it).
    The client asks for a new one shortly before the old runs out. A space reached by token is its own: nobody reaches
    it without a token from your site, and inside it only an object's creator can change its `data` or delete it.
@@ -230,7 +230,7 @@
            fetched, or the collection read, the changes behind it wait their turn, so they still arrive in order. */
         subscribe: function (on) {
           var line = null, off = false, due = Object.create(null), last = Object.create(null);   // keyed by ids, and "constructor" is an id
-          var each = !!(on.onCreate || on.onUpdate || on.onDelete), queued = false, known = false;
+          var each = !!(on.onCreate || on.onUpdate || on.onDelete), queued = false, known = false, early = !live;
           var resync = function () { if (!off && on.onResync) on.onResync(); };
           /* never an older state after a newer one, nor the same one twice (a reread can hold an object whose pushed
              change is still queued behind it): a fetched object is the store's present state */
@@ -250,6 +250,7 @@
           };
           var hand = function (what) {
             if (off) return null;
+            if (!each) { resync(); return null; }   // onResync alone: any change is "read it again", whatever the store says
             if (!what || what.op === 'clear') { if (each) return reread(); resync(); return null; }   // reconnected, a store that says only where, or the owner cleared the collection
             if (what.op === 'delete') { gone(what.id); return null; }
             /* A large object is left out of what is sent, and fetched. Many changes to one in a row are one fetch, made
@@ -277,8 +278,15 @@
             if (changed !== null && changed !== name) return;
             if (!what) what = null;   // a store that cannot say what changed says only where
             if (what === null && each) { if (queued) return; queued = true; }   // one reread waiting is enough for any number of these
-            if (what && !what.object && (what.op === 'create' || what.op === 'update')) due[what.id] = (due[what.id] || 0) + 1;
+            if (each && what && !what.object && (what.op === 'create' || what.op === 'update')) due[what.id] = (due[what.id] || 0) + 1;
             queue(what);
+          }, function (on) {
+            /* The line was not up when subscribe was called: a change made between the first list() and the line
+               coming up was told to nobody, so the collection is read again once it is up. (A line already up has
+               every change since then queued behind that list.) */
+            if (!on || !early) return;
+            early = false;
+            if (each && !queued) { queued = true; queue(null); }
           });
           return function () { off = true; stop(); };
         }
@@ -598,6 +606,6 @@
   }
 
   make.stores = { worker: worker };
-  make.version = '0.4.0';   // the same as in the first line of this file, for a page (or a person) to ask which copy this is
+  make.version = '0.4.1';   // the same as in the first line of this file, for a page (or a person) to ask which copy this is
   root.Persistable = make;
 })(typeof window !== 'undefined' ? window : globalThis);

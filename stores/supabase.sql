@@ -1,4 +1,4 @@
--- Persistable.js 0.4.0 on Supabase: one table of objects, two small ones of running totals, and the functions that are the
+-- Persistable.js 0.4.1 on Supabase: one table of objects, two small ones of running totals, and the functions that are the
 -- only way to them.
 -- Run once in the project (SQL editor, `supabase db push`, or an agent with database access). Safe to run again.
 --
@@ -8,7 +8,8 @@
 -- Deleting an object deletes the objects that name it as `parent`.
 --
 -- Access: the tables have row level security on and NO policies, so nobody reads or writes them directly. Everything
--- goes through the functions below, which need a signed-in user (an anonymous sign-in counts). They run as their
+-- goes through the functions below, which need a signed-in user (an anonymous sign-in counts) or a token from the page's
+-- own site (persistable_access). They run as their
 -- owner with an empty search_path, so every name in them is written with its schema.
 -- Who is who: `owner` is a fingerprint of the signed-in user and the space, so one person is a different `owner` in
 -- every space, as with worker.js.
@@ -231,7 +232,7 @@ end $$;
 create or replace function public.persistable_token(p_token text, p_space text)
 returns json language plpgsql stable set search_path = '' as $$
 declare v_secret text; v_parts text[]; v_head bytea; v_body bytea; v_mark bytea; v_said json; v_claim json; v_now numeric := extract(epoch from clock_timestamp());
-  v_exp numeric; v_owner boolean; v_read boolean; v_sub text;
+  v_exp numeric; v_owner boolean; v_read boolean; v_sub text; v_tspace text;
 begin
   select token_secret into v_secret from public.persistable_settings where one;
   if v_secret is null or length(v_secret) < 32 then perform public.persistable_no(403, 'this store takes no tokens'); end if;
@@ -248,11 +249,15 @@ begin
   begin v_claim := convert_from(v_body, 'UTF8')::json; if json_typeof(v_claim) <> 'object' then v_claim := null; end if; exception when others then v_claim := null; end;
   if v_claim is null then perform public.persistable_no(401, 'that is not a token this store signed'); end if;
   if json_typeof(v_claim->'exp') is distinct from 'number' then perform public.persistable_no(401, 'a token says when it runs out (exp)'); end if;
-  v_exp := (v_claim->>'exp')::numeric;
+  -- a number too big for numeric (1e999999) is no time at all, as worker.js finds it not finite
+  begin v_exp := (v_claim->>'exp')::numeric; exception when others then v_exp := null; end;
+  if v_exp is null or v_exp = 'NaN'::numeric then perform public.persistable_no(401, 'a token says when it runs out (exp)'); end if;
   if v_exp <= v_now then perform public.persistable_no(401, 'this token has run out'); end if;
   if v_exp > v_now + 3600 + 60 then perform public.persistable_no(401, 'a token lasts an hour at most'); end if;
   if v_claim->'nbf' is not null and (json_typeof(v_claim->'nbf') <> 'number' or (v_claim->>'nbf')::numeric > v_now + 60) then perform public.persistable_no(401, 'this token is not good yet'); end if;
-  if json_typeof(v_claim->'space') is distinct from 'string' or v_claim->>'space' <> p_space then perform public.persistable_no(403, 'this token is for another space'); end if;
+  -- (a space Postgres cannot hold as text, \u0000 in it, is not this one either)
+  begin v_tspace := case when json_typeof(v_claim->'space') = 'string' then v_claim->>'space' end; exception when others then v_tspace := null; end;
+  if v_tspace is null or v_tspace <> p_space then perform public.persistable_no(403, 'this token is for another space'); end if;
   if (v_claim->'owner' is not null and json_typeof(v_claim->'owner') <> 'boolean') or (v_claim->'read' is not null and json_typeof(v_claim->'read') <> 'boolean') then
     perform public.persistable_no(401, 'owner and read are true or false');
   end if;
@@ -596,7 +601,7 @@ begin
     exit when v_try = 2 and v_was.mark = v_seen;
     v_seen := v_was.mark;
     if not (v_has_data or v_has_open) then perform public.persistable_no(400, 'send data, open or both'); end if;
-    if v_has_data and v_was.owner <> v_who and not (v_access->>'trusted')::boolean then perform public.persistable_no(403, 'only whoever created this can change its data'); end if;
+    if v_has_data and v_was.owner is distinct from v_who and not (v_access->>'trusted')::boolean then perform public.persistable_no(403, 'only whoever created this can change its data'); end if;
     v_data := case when v_has_data then public.persistable_merge(v_was.data, v_sent_data) else v_was.data end;
     v_open := case when v_has_open then public.persistable_merge(v_was.open, v_sent_open) else v_was.open end;
     -- the open part is anyone's to change, so it has a small limit of its own: nobody can pad it until the author's own words no longer fit
@@ -643,7 +648,7 @@ begin
   perform public.persistable_hold(v_space);
   select owner into v_owner from public.persistable_objects where space = v_space and collection = v_collection and id = v_id;
   if not found then perform public.persistable_no(404, 'missing'); end if;
-  if v_owner <> v_who and not (v_access->>'trusted')::boolean then perform public.persistable_no(403, 'only whoever created this can delete it'); end if;
+  if v_owner is distinct from v_who and not (v_access->>'trusted')::boolean then perform public.persistable_no(403, 'only whoever created this can delete it'); end if;
   perform public.persistable_take();
   delete from public.persistable_objects where space = v_space and collection = v_collection and id = v_id;   -- its children go with it
 end $$;

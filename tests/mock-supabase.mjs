@@ -45,7 +45,7 @@ function told(token, space) {
   if (typeof c.space !== 'string' || c.space !== space) no(403, 'this token is for another space');
   if (('owner' in c && typeof c.owner !== 'boolean') || ('read' in c && typeof c.read !== 'boolean')) no(401, 'owner and read are true or false');
   const isOwner = c.owner === true;
-  if (c.sub != null || !isOwner) { if (typeof c.sub !== 'string' || !c.sub || [...c.sub].length > 200 || /[\u0001-\u001f]/.test(c.sub)) no(401, 'a token says who the person is (sub), in up to 200 characters'); }
+  if (c.sub != null || !isOwner) { if (typeof c.sub !== 'string' || !c.sub || c.sub.length > 200 || /[\u0001-\u001f]/.test(c.sub)) no(401, 'a token says who the person is (sub), in up to 200 characters'); }
   return { person: c.sub == null ? null : c.sub, read: c.read === true && !isOwner, owner: isOwner };
 }
 /* where a request is, who sent it, and what they may do, as persistable_access says */

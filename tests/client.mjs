@@ -56,6 +56,7 @@ await step('every watcher on a page shares one connection, which closes with the
   const ws = p.sockets[0]; ws.onopen();
   ws.onmessage({ data: JSON.stringify({ collection: 'a', op: 'create', id: 'x', object: { id: 'x', updated: 1 } }) });
   ws.onmessage({ data: JSON.stringify({ collection: 'b', op: 'delete', id: 'y' }) });
+  await soon();   // behind the read made when the line first came up
   if (heard.a.join() !== 'x' || heard.b.join() !== 'y' || heard.all.join() !== 'a,b' || heard.state.join() !== 'true') throw new Error(JSON.stringify(heard));
   stops[0](); stops[1]();
   if (ws.closed) throw new Error('the connection closed while someone was still watching');
@@ -145,8 +146,24 @@ await step('subscribe fetches a large object once for a run of changes, and neve
 await step('subscribe says "read it again" when the object cannot be fetched', async () => {
   let down = false; const p = page(), db = p.open({ fetch: (...a) => (down ? Promise.reject(new TypeError('no network')) : mock(...a)) }, {}), heard = [];
   db.collection('large').subscribe({ onUpdate: o => heard.push('update'), onResync: () => heard.push('resync') });
-  p.sockets[0].onopen(); down = true; p.sockets[0].onmessage({ data: '{"collection":"large","op":"update","id":"x"}' }); await soon();
+  p.sockets[0].onopen(); await soon(); down = true; p.sockets[0].onmessage({ data: '{"collection":"large","op":"update","id":"x"}' }); await soon();
   if (heard.join() !== 'resync') throw new Error('heard ' + JSON.stringify(heard));
+});
+await step('a change made while the line is still coming up is not lost', async () => {
+  const p = page(), db = p.open({}, {}), c = db.collection('early'), heard = [];
+  c.subscribe({ onCreate: o => heard.push(o.data.t) });
+  await soon();   // the first list() is done, the line not yet up
+  await c.create({ t: 'in the gap' });   // told to nobody: the line is not up
+  p.sockets[0].onopen(); await soon();
+  if (heard.join() !== 'in the gap') throw new Error('heard ' + JSON.stringify(heard));
+});
+await step('a subscriber with onResync alone hears "read it again" for every change, pushed or not', async () => {
+  let gets = 0; const p = page(), db = p.open({ fetch: (u, i) => { if (/\/only\/[^/?]+(\?|$)/.test(u) && (!i || !i.method || i.method === 'GET')) gets++; return mock(u, i); } }, {}), heard = [];
+  db.collection('only').subscribe({ onResync: () => heard.push('resync') });
+  p.sockets[0].onopen(); await soon();
+  p.sockets[0].onmessage({ data: '{"collection":"only","op":"update","id":"x"}' });
+  p.sockets[0].onmessage({ data: '{"collection":"only","op":"delete","id":"x"}' }); await soon();
+  if (heard.join() !== 'resync,resync' || gets) throw new Error('heard ' + JSON.stringify(heard) + ', fetched ' + gets);
 });
 await step('after a break in the line, subscribe reads the collection again and hands over what was missed, the same as a store that polls', async () => {
   const p = page(), db = p.open({}, {}), c = db.collection('gap'), heard = [];

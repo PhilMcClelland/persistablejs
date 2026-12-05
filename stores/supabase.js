@@ -1,4 +1,4 @@
-/*! Persistable.js 0.4.0 store: Supabase · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
+/*! Persistable.js 0.4.1 store: Supabase · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
 /* Persistable.js, kept in a Supabase project in place of a Cloudflare Worker. Load it after persistable.js:
 
      <script src="persistable.js"></script>
@@ -170,7 +170,9 @@
           try { mine = ws = new Socket(url.replace(/^http/, 'ws') + '/realtime/v1/websocket?apikey=' + encodeURIComponent(apiKey) + '&vsn=1.0.0'); } catch (_) { retry('no connection to Realtime'); return; }
           var say = function (o) { try { mine.send(JSON.stringify(o)); } catch (_) { /* closing */ } };
           var end = function () { try { mine.close(); } catch (_) { /* gone */ } };
-          mine.onopen = function () { say({ topic: topic, event: 'phx_join', payload: { config: { broadcast: { self: false, ack: false }, presence: { key: '' }, private: true } }, ref: String(++ref), join_ref: '1' }); };
+          /* a line that opens and never answers the join is closed, so the page asks instead of hearing nothing */
+          var joining = null;
+          mine.onopen = function () { joining = setTimeout(end, 10000); say({ topic: topic, event: 'phx_join', payload: { config: { broadcast: { self: false, ack: false }, presence: { key: '' }, private: true } }, ref: String(++ref), join_ref: '1' }); };
           mine.onmessage = function (e) {
             if (mine !== ws) return;
             var m = null; try { m = JSON.parse(String(e.data)); } catch (_) { return; }
@@ -178,7 +180,7 @@
             if (m.topic === 'phoenix') { if (m.ref === owed) owed = null; return; }   // a heartbeat answered
             if (m.event === 'phx_reply' && !up) {
               if (!m.payload || m.payload.status !== 'ok') { end(); return; }   // refused (Realtime turned off, say)
-              up = true; wait = 2000; quiet(); mark(true); ear.state(true);
+              clearTimeout(joining); up = true; wait = 2000; quiet(); mark(true); ear.state(true);
               /* a line can stay open and carry nothing (a network that dropped it without saying): a heartbeat still
                  unanswered when the next is due means it is gone, so it is closed, and opened again */
               beat = setInterval(function () {
@@ -197,7 +199,7 @@
           };
           mine.onclose = function () {
             if (mine !== ws) return;
-            clearInterval(beat); beat = null; ws = null; owed = null;
+            clearInterval(beat); clearTimeout(joining); beat = null; ws = null; owed = null;
             if (up) ear.state(false);
             retry(up ? 'the line to Realtime closed' : 'Realtime did not take the channel');
           };
