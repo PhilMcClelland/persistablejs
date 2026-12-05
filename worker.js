@@ -1,4 +1,4 @@
-/*! Persistable.js 0.3.0 store · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
+/*! Persistable.js 0.4.0 store · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
 /* Persistable.js: a small JSON object store for prototypes, in one file, for a Cloudflare Worker.
    Deploy it once to your own account (see SETUP.md) and any number of prototypes can keep shared data in it
    with a script tag and no API keys. There is nothing to keep running: the Worker sleeps when nobody is using it.

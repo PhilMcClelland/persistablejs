@@ -2,7 +2,7 @@
 // Proves a deployed Persistable.js store works, using the real client against the real address.
 //   node verify.mjs https://persistable.YOUR-SUBDOMAIN.workers.dev
 //   node verify.mjs --store supabase https://YOUR-PROJECT.supabase.co YOUR_PUBLISHABLE_KEY
-// The checks every store must pass come first; the ones only the Worker has (addresses, link keys, a live connection) are marked.
+// The checks every store must pass come first; the few about one store's own workings (the Worker's addresses, Supabase's channel) are marked.
 // Two made-up people write to a throwaway space; it checks who may do what, that changes are pushed, and deletes the objects it made.
 // Exit code 0 means a prototype pointed at this address can keep shared data in it.
 import fs from 'node:fs'; import path from 'node:path'; import vm from 'node:vm'; import { fileURLToPath } from 'node:url';

@@ -2,7 +2,9 @@
 
 Every file says its version in its first line, and a page can ask the client with `Persistable.version`. A deployed store runs whatever `worker.js` it was deployed with. After pulling a change to `worker.js`, deploy again; copy `persistable.js` again when it changes.
 
-## Unreleased
+## 0.4.0
+
+Supabase now does everything the Worker does: circles, tokens, the owner's wide deletes and live changes. To upgrade: redeploy `worker.js`, and run the new `stores/supabase.sql` in each Supabase project (pages on 0.3.0 keep working against it).
 
 - `subscribe` hands over each create, update and delete on every store. When a store can say only that a collection changed (one that polls, like Supabase), or after a break in the line, the client reads the collection again and works out what changed. Before, it called `onResync`. A subscriber that passes only `onResync` is still told to read again; `onResync` otherwise means the read failed.
 - Every write moves `updated` on, even several in the same millisecond (the Worker could repeat one before). `verify.mjs` checks it, and that a subscriber hears each change, on every store.

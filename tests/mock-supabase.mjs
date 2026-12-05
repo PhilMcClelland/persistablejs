@@ -64,8 +64,8 @@ function access(uid, a) {
 /* Realtime: the channel a space's changes are told on, and the sockets listening (persistable_topic, persistable_tell) */
 const topic = where => 'persistable-' + crypto.createHmac('sha256', salt).update('topic\n' + where).digest('hex').slice(0, 32);
 const ears = new Set();
-export const realtime = { on: true };
-export const older = { on: false };   // true: the project runs the 0.3.0 stores/supabase.sql, which knows no keys and ignores one   // false: Realtime turned off in the project, so joins are refused
+export const realtime = { on: true };   // false: Realtime turned off in the project, so joins are refused
+export const older = { on: false };   // true: the project runs the 0.3.0 stores/supabase.sql, which knows no keys and ignores one
 function tell(where, collection, op, id) {
   const frame = JSON.stringify({ topic: 'realtime:' + topic(where), event: 'broadcast', payload: { event: 'change', payload: { collection, op, id } } });
   for (const ws of ears) if (ws.joined === 'realtime:' + topic(where)) setTimeout(() => ws.readyState === 1 && ws.onmessage && ws.onmessage({ data: frame }), 5);
