@@ -612,11 +612,29 @@ begin
     select collection, count(*) as n, max(updated) as latest, sum(updated) as total from public.persistable_objects where space = v_space group by collection) c), '{}'::json);
 end $$;
 
+-- The owner's wide deletes, as worker.js has them: a whole collection, or (with no collection) everything in the space.
+-- Only with the owner's token, and only when the request says all: true, so a slip cannot take everything.
+create or replace function public.persistable_clear(json)
+returns void language plpgsql security definer set search_path = '' set lock_timeout = '3s' as $$
+declare v_space text; v_collection text; v_access json;
+begin
+  perform public.persistable_plain();
+  perform public.persistable_ask($1, 4096);
+  v_access := public.persistable_access($1);
+  if v_access->>'who' is distinct from 'owner' then perform public.persistable_no(403, 'only the owner can clear a collection or remove a space'); end if;
+  if json_typeof($1->'all') is distinct from 'boolean' or ($1->>'all') <> 'true' then perform public.persistable_no(400, 'to clear everything, say all: true'); end if;
+  v_space := v_access->>'place';
+  if $1->'collection' is not null and json_typeof($1->'collection') <> 'null' then v_collection := public.persistable_str($1->'collection'); perform public.persistable_name(v_collection); end if;
+  perform public.persistable_hold(v_space);
+  perform public.persistable_take();
+  delete from public.persistable_objects where space = v_space and (v_collection is null or collection = v_collection);
+end $$;
+
 revoke all on function public.persistable_me(json), public.persistable_list(json), public.persistable_get(json), public.persistable_create(json),
-  public.persistable_patch(json), public.persistable_remove(json), public.persistable_pulse(json) from public;
+  public.persistable_patch(json), public.persistable_remove(json), public.persistable_pulse(json), public.persistable_clear(json) from public;
 -- anon too: a page with a token calls with the publishable key alone, and without a token anon is refused (persistable_access)
 grant execute on function public.persistable_me(json), public.persistable_list(json), public.persistable_get(json), public.persistable_create(json),
-  public.persistable_patch(json), public.persistable_remove(json), public.persistable_pulse(json) to anon, authenticated;
+  public.persistable_patch(json), public.persistable_remove(json), public.persistable_pulse(json), public.persistable_clear(json) to anon, authenticated;
 
 -- Keep-alive (optional; see stores/SUPABASE.md, "Keep a quiet project awake"). A free project is paused after about a
 -- week with no activity. This is the smallest real query there is, open to the publishable key alone, so a scheduled

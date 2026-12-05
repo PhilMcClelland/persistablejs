@@ -111,6 +111,12 @@ const fns = {
     for (let i = 0; i < gone.length; i++) for (const o of all) if (o.parent === gone[i] && !gone.includes(o.id)) gone.push(o.id);
     for (const g of gone) rows.delete([a.space, a.collection, g].join(SEP));
   },
+  clear: (me, a) => {
+    if (me !== 'owner') no(403, 'only the owner can clear a collection or remove a space');
+    if (a.all !== true) no(400, 'to clear everything, say all: true');
+    if (a.collection != null) name(a.collection);
+    for (const k of [...rows.keys()]) { const [s, c] = k.split(SEP); if (s === a.space && (a.collection == null || c === a.collection)) rows.delete(k); }
+  },
   pulse: (me, a) => { const out = {}; for (const [k, o] of rows) { const [s, c] = k.split(SEP); if (s !== a.space) continue; const [n, latest, total] = (out[c] || '0:0:0').split(':').map(Number); out[c] = (n + 1) + ':' + Math.max(latest, o.updated) + ':' + (total + o.updated); } return out; }
 };
 /* the spaces that hold anything, as stored (a circle's with its name after a line break) */
@@ -131,7 +137,7 @@ export default async function fetch(address, init = {}) {
     const uid = people.get((headers.get('Authorization') || '').replace(/^Bearer\s+/i, ''));
     who(body.space, headers.get('Origin'));
     const at = access(uid, body);
-    if (at.read && (fn === 'create' || fn === 'patch' || fn === 'remove')) no(403, 'this token only reads');
+    if (at.read && (fn === 'create' || fn === 'patch' || fn === 'remove' || fn === 'clear')) no(403, 'this token only reads');
     const out = fns[fn](at.me, Object.assign({}, body, { space: at.where, trusted: at.trusted }));
     return out === undefined ? reply(204) : reply(200, out);
   } catch (e) { if (e instanceof No) return reply(e.status, { code: 'PT' + e.status, message: e.message }); throw e; }

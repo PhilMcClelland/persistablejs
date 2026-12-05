@@ -129,7 +129,18 @@ else {
   });
   await step('a token that only reads cannot write', () => refuses('writing with a read token', 403, () => things(by('gus', { read: true })).create({})));
   await step('the owner\'s token may change and delete anything', async () => { const boss = by(null, { owner: true }), o = await things(fay).create({ label: 'fay' }), got = await things(boss).update(o.id, { label: 'tidied' }); if (got.data.label !== 'tidied') throw new Error('not changed'); await things(boss).remove(o.id); });
-  if (worker) await step('the owner\'s token removes the space', async () => { const t = await token(SECRET, { space, owner: true }), r = await fetch(url.replace(/\/+$/, '') + '/v1/s/' + encodeURIComponent(space) + '?all=1&token=' + t, { method: 'DELETE' }); if (r.status !== 204 || (await things(fay).list()).length) throw new Error('status ' + r.status); });
+  /* the owner's wide deletes: raw, as an owner's own tidying script calls them (docs/admin.md) */
+  const wide = async (t, collection, all = true) => worker
+    ? (await fetch(url.replace(/\/+$/, '') + '/v1/s/' + encodeURIComponent(space) + (collection ? '/' + collection : '') + (all ? '?all=1&' : '?') + 'token=' + t, { method: 'DELETE' })).status
+    : (await rpc('clear', Object.assign({ space, token: t }, collection ? { collection } : {}, all ? { all: true } : {}))).status;
+  await step('the owner\'s token clears a collection, and only when it says all', async () => {
+    const t = await token(SECRET, { space, owner: true }); await things(fay).create({ label: 'to clear' });
+    const without = await wide(t, 'things', false); if (without !== 400) throw new Error('without all: expected 400, got ' + without);
+    const notOwner = await wide(await token(SECRET, { space, person: 'fay' }), 'things'); if (notOwner !== 403) throw new Error('not the owner: expected 403, got ' + notOwner);
+    const status = await wide(t, 'things'); if (status !== 204 && status !== 200) throw new Error('status ' + status);
+    if ((await things(fay).list()).length) throw new Error('the collection is not empty');
+  });
+  await step('the owner\'s token removes the space', async () => { await things(fay).create({ label: 'to remove' }); await fay.collection('other').create({}); const status = await wide(await token(SECRET, { space, owner: true })); if ((status !== 204 && status !== 200) || (await things(fay).list()).length || (await fay.collection('other').list()).length) throw new Error('status ' + status); });
 }
 console.log(failed ? '\n' + failed + ' check(s) failed. See ' + (worker ? 'SETUP.md' : 'stores/SUPABASE.md') + '.' : '\nAll checks passed.');
 process.exit(failed ? 1 : 0);

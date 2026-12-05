@@ -25,6 +25,18 @@ curl -X DELETE "$S/v1/s/$SPACE/notes/$ID?token=$T"              # one object, an
 curl -X DELETE "$S/v1/s/$SPACE?all=1&token=$T"                  # the whole space
 ```
 
+On Supabase the owner's token does the same through the project's functions, with the publishable key and no sign-in (`stores/SUPABASE.md`, "Tokens"). Anything else is the SQL editor.
+
+```sh
+# SB is the project's address (https://<ref>.supabase.co), KEY its publishable key; T as above
+rpc() { curl -s "$SB/rest/v1/rpc/persistable_$1" -H "apikey: $KEY" -H 'Content-Type: application/json' -d "$2"; }
+rpc remove "{\"space\":\"review/acme\",\"token\":\"$T\",\"collection\":\"notes\",\"id\":\"$ID\"}"   # one object, and its children
+rpc clear  "{\"space\":\"review/acme\",\"token\":\"$T\",\"collection\":\"notes\",\"all\":true}"     # a whole collection
+rpc clear  "{\"space\":\"review/acme\",\"token\":\"$T\",\"all\":true}"                           # the whole space
+```
+
+Without `"all": true` the two wide ones answer 400 and delete nothing, as on the Worker.
+
 When your site drops an audience (a client leaves, a group is deleted), remove its space this way first: afterwards your records no longer say what the space was called, and the store has no list to find it in.
 
 A space is bounded so a stranger cannot grow it without limit: 2000 objects and 16 MB to a collection, 50 collections to a space, 200 listeners. The same bounds are what a stranger can fill in a space without a key: 50 collections of 16 MB each, which the prototype's own visitors then cannot add to. Only the owner can clear what a stranger filled, so set `ADMIN_SECRET` before the address is public. What is not bounded:

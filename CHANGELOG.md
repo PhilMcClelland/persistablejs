@@ -9,6 +9,7 @@ Every file says its version in its first line, and a page can ask the client wit
 - `docs/stores.md`, "What every store does", is now the contract, including the ways in and the events.
 - Supabase has circles (`key: 'link'`, or a fixed key), named as the Worker names them, so the same key is the same circle's name on both.
 - Supabase takes tokens from your own site, checked by the same rules as the Worker; a page with a token does not sign in, so no anonymous user is made per visitor. Run the new `stores/supabase.sql` and set the secret (`stores/SUPABASE.md`, "Tokens"). Open spaces keep their people: each person's `owner` value is unchanged.
+- Supabase: the owner's token clears a collection or removes a whole space (`persistable_clear`, which needs `all: true`), as on the Worker (`docs/admin.md`).
 - Token handling (asking, renewing, resting when refused) now lives in the client and is shared by every store; `docs/stores.md` says how a store uses it.
 - `verify.mjs` checks circles and tokens on every store, including a table of bad tokens that each store must refuse with the same status.
 
