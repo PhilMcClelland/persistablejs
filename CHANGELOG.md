@@ -11,7 +11,8 @@ Every file says its version in its first line, and a page can ask the client wit
 - Supabase takes tokens from your own site, checked by the same rules as the Worker; a page with a token does not sign in, so no anonymous user is made per visitor. Run the new `stores/supabase.sql` and set the secret (`stores/SUPABASE.md`, "Tokens"). Open spaces keep their people: each person's `owner` value is unchanged.
 - Supabase: the owner's token clears a collection or removes a whole space (`persistable_clear`, which needs `all: true`), as on the Worker (`docs/admin.md`).
 - Token handling (asking, renewing, resting when refused) now lives in the client and is shared by every store; `docs/stores.md` says how a store uses it.
-- Supabase pushes changes over Realtime, at once, in place of asking every four seconds. Run the new `stores/supabase.sql`; a page on an older one, or where Realtime cannot be had, goes on asking, and says so once in the console. Pages on 0.3.0 keep working against the new SQL.
+- Supabase pushes changes over Realtime, at once, in place of asking every four seconds. Run the new `stores/supabase.sql`; a page on an older one, or where Realtime cannot be had, goes on asking, and says so once in the console. Pages on 0.3.0 keep working against the new SQL. The channel is private: only the database can send on it.
+- A page with a key on a Supabase project still running an older `stores/supabase.sql` is refused, saying so: that file would ignore the key and keep the circle's data in the open space.
 - `verify.mjs` checks circles and tokens on every store, including a table of bad tokens that each store must refuse with the same status.
 
 ## 0.3.0

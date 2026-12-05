@@ -102,7 +102,22 @@
     }
 
     /* ---- the database: seven functions, each given one value that names the space; the table itself cannot be read directly ---- */
+    /* With a key, the project is asked once, before anything else, whether it names circles. A project on a
+       stores/supabase.sql from before 0.4.0 would ignore the key and keep the circle's data in the open space, where
+       anyone can read it, and the page would never know; so every call is refused instead, saying why. */
+    var circled = null;
     function call(fn, args, what) {
+      if (kit.key() && !tix) {
+        if (!circled) circled = plain('me', {}, 'whoami').then(function (me) {
+          if (!me || me.keys !== true) throw new Error('persistable supabase: this project\'s stores/supabase.sql is older than 0.4.0 and would ignore the key, leaving the data open to anyone; run the current stores/supabase.sql in it');
+          return me;
+        });
+        circled.then(null, function () { circled = null; });   // a project that did not answer is asked again next time
+        return circled.then(function (me) { return fn === 'me' ? me : plain(fn, args, what); });
+      }
+      return plain(fn, args, what);
+    }
+    function plain(fn, args, what) {
       var wait = fn === 'list' ? 120000 : 30000, rpc = '/rest/v1/rpc/persistable_' + fn;
       /* With a token from the page's own site, nobody signs in: the token says the space and the person, and goes with
          the publishable key alone, so a refusal (401) can only be the token's, and the site is asked for another. */
@@ -124,16 +139,16 @@
         session.until = 0; return signedIn().then(send);
       }).then(function (r) { if (!r.ok) throw refused(what, r); return r.json; });
     }
-    /* ---- live changes, over Supabase Realtime: a public channel named by persistable_me, joined with the
-       publishable key (the Phoenix protocol, JSON, no SDK). The project says which object changed, never what it now
-       holds, and anyone who knows the channel's name could say the same, so what is heard is only a hint: an update
-       or a create is fetched, and a delete or a clear has the collection read again, so a page shows what is stored.
+    /* ---- live changes, over Supabase Realtime: a private channel named by persistable_me, joined with the
+       publishable key (the Phoenix protocol, JSON, no SDK), on which only the database can send. It says which object
+       changed, never what it now holds: a create or an update is fetched, a delete is told as it is, and a clear has
+       the collection read again.
        While Realtime cannot be had (no WebSocket, a project on an older stores/supabase.sql, Realtime turned off, the
        line down), the client asks pulse() every few seconds instead, says so once in the console, and goes on trying
        Realtime, less often each time. ---- */
     var Socket = opt.WebSocket === undefined ? root.WebSocket : opt.WebSocket;
     function listen(ear) {
-      var ws = null, off = false, timer = null, beat = null, wait = 2000, polling = null, said = false, ref = 0;
+      var ws = null, off = false, timer = null, beat = null, wait = 2000, polling = null, said = false, ref = 0, owed = null;
       /* while the live line is down, ask instead; it stops once the line is up again */
       function ask(why) {
         if (off || polling) return;
@@ -155,28 +170,34 @@
           try { mine = ws = new Socket(url.replace(/^http/, 'ws') + '/realtime/v1/websocket?apikey=' + encodeURIComponent(apiKey) + '&vsn=1.0.0'); } catch (_) { retry('no connection to Realtime'); return; }
           var say = function (o) { try { mine.send(JSON.stringify(o)); } catch (_) { /* closing */ } };
           var end = function () { try { mine.close(); } catch (_) { /* gone */ } };
-          mine.onopen = function () { say({ topic: topic, event: 'phx_join', payload: { config: { broadcast: { self: false, ack: false }, presence: { key: '' }, private: false } }, ref: String(++ref), join_ref: '1' }); };
+          mine.onopen = function () { say({ topic: topic, event: 'phx_join', payload: { config: { broadcast: { self: false, ack: false }, presence: { key: '' }, private: true } }, ref: String(++ref), join_ref: '1' }); };
           mine.onmessage = function (e) {
             if (mine !== ws) return;
             var m = null; try { m = JSON.parse(String(e.data)); } catch (_) { return; }
-            if (!m || m.topic === 'phoenix') return;
+            if (!m) return;
+            if (m.topic === 'phoenix') { if (m.ref === owed) owed = null; return; }   // a heartbeat answered
             if (m.event === 'phx_reply' && !up) {
               if (!m.payload || m.payload.status !== 'ok') { end(); return; }   // refused (Realtime turned off, say)
               up = true; wait = 2000; quiet(); mark(true); ear.state(true);
-              beat = setInterval(function () { say({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: String(++ref) }); }, 25000);
+              /* a line can stay open and carry nothing (a network that dropped it without saying): a heartbeat still
+                 unanswered when the next is due means it is gone, so it is closed, and opened again */
+              beat = setInterval(function () {
+                if (owed) { end(); return; }
+                owed = String(++ref); say({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: owed });
+              }, 25000);
               return;
             }
             if (m.event === 'phx_error' || m.event === 'phx_close') { end(); return; }
             if (m.event !== 'broadcast' || !m.payload || m.payload.event !== 'change') return;
             var w = m.payload.payload;
             if (!w || typeof w.collection !== 'string') return;
-            /* a create or update names its object, which the client fetches; anything else is "read it again" */
-            if ((w.op === 'create' || w.op === 'update') && typeof w.id === 'string') ear.change(w.collection, { collection: w.collection, op: w.op, id: w.id });
+            /* a create or update names its object, which the client fetches; a delete is as it says; a clear is "read it again" */
+            if ((w.op === 'create' || w.op === 'update' || w.op === 'delete') && typeof w.id === 'string') ear.change(w.collection, { collection: w.collection, op: w.op, id: w.id });
             else ear.change(w.collection);
           };
           mine.onclose = function () {
             if (mine !== ws) return;
-            clearInterval(beat); beat = null; ws = null;
+            clearInterval(beat); beat = null; ws = null; owed = null;
             if (up) ear.state(false);
             retry(up ? 'the line to Realtime closed' : 'Realtime did not take the channel');
           };

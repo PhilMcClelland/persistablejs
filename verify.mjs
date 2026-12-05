@@ -88,6 +88,20 @@ await step('changes are pushed, not asked for: they arrive with asking slowed to
   stop();
   if (heard.join() !== ['create', 'update', 'delete'].map(w => w + ' ' + o.id).join()) throw new Error('heard ' + JSON.stringify(heard));
 });
+if (!worker) await step('nobody but the database can send on a space\'s channel, even knowing its name', async () => {
+  const { topic } = await ada.me(); if (typeof topic !== 'string') throw new Error('the project gave no channel');
+  const ws = new ctx.WebSocket(url.replace(/^(https?:\/\/[^\/?#]+).*$/i, '$1').replace(/^http/, 'ws') + '/realtime/v1/websocket?apikey=' + encodeURIComponent(apiKey) + '&vsn=1.0.0');
+  const said = await new Promise((ok, fail) => {
+    const t = setTimeout(() => fail(new Error('Realtime did not answer')), 10000);
+    ws.onopen = () => ws.send(JSON.stringify({ topic: 'realtime:' + topic, event: 'phx_join', payload: { config: { broadcast: { self: false, ack: true }, presence: { key: '' }, private: true } }, ref: '1', join_ref: '1' }));
+    ws.onmessage = e => { const m = JSON.parse(String(e.data));
+      if (m.ref === '1' && m.event === 'phx_reply') { if (m.payload.status !== 'ok') { clearTimeout(t); fail(new Error('could not even listen: ' + JSON.stringify(m.payload))); return; }
+        ws.send(JSON.stringify({ topic: 'realtime:' + topic, event: 'broadcast', payload: { type: 'broadcast', event: 'change', payload: { collection: 'things', op: 'delete', id: 'forged' } }, ref: '2', join_ref: '1' })); }
+      if (m.ref === '2' && m.event === 'phx_reply') { clearTimeout(t); ok(m.payload.status); } };
+  });
+  try { ws.close(); } catch (_) { /* closed */ }
+  if (said === 'ok') throw new Error('a message from a page was taken');
+});
 if (mock && !worker) await step('where Realtime cannot be had, the client asks instead, and says so once', async () => {
   stand.realtime.on = false; const said = [], was = ctx.console; ctx.console = Object.assign(Object.create(was), { info: m => said.push(m) });
   try {
@@ -98,6 +112,12 @@ if (mock && !worker) await step('where Realtime cannot be had, the client asks i
     if (heard[0] !== o.id) throw new Error('not heard');
     if (said.filter(m => /live changes are not available/.test(m)).length !== 1) throw new Error('said ' + JSON.stringify(said));
   } finally { stand.realtime.on = true; ctx.console = was; }
+});
+if (mock && !worker) await step('a project on an older stores/supabase.sql, which would ignore a key, is refused, not used', async () => {
+  stand.older.on = true;
+  try { await refuses('a circle on an older project', undefined, () => things(person({ key: 'a-key-for-an-older-project-0123' })).create({ label: 'should not be open' })); }
+  finally { stand.older.on = false; }
+  if ((await things(person()).list()).some(o => o.data.label === 'should not be open')) throw new Error('it went into the open space');
 });
 // a circle of trust: a key in the address makes a separate space, where everyone who has the key may change anything
 const key = 'verify-key-' + Date.now().toString(36) + '-0123456789', cat = person({ key }), dan = person({ key });

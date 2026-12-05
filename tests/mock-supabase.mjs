@@ -58,13 +58,14 @@ function access(uid, a) {
     return { where, me: crypto.createHmac('sha256', salt).update(where + '\nperson\n' + t.person).digest('hex').slice(0, 32), trusted: false, read: t.read };
   }
   if (!uid) no(401, 'sign in first (an anonymous sign-in counts), or send a token');
-  const where = place(a.space, a.key);
+  const where = older.on ? a.space : place(a.space, a.key);
   return { where, me: owner(uid, where), trusted: hasKey, read: false };
 }
 /* Realtime: the channel a space's changes are told on, and the sockets listening (persistable_topic, persistable_tell) */
 const topic = where => 'persistable-' + crypto.createHmac('sha256', salt).update('topic\n' + where).digest('hex').slice(0, 32);
 const ears = new Set();
-export const realtime = { on: true };   // false: Realtime turned off in the project, so joins are refused
+export const realtime = { on: true };
+export const older = { on: false };   // true: the project runs the 0.3.0 stores/supabase.sql, which knows no keys and ignores one   // false: Realtime turned off in the project, so joins are refused
 function tell(where, collection, op, id) {
   const frame = JSON.stringify({ topic: 'realtime:' + topic(where), event: 'broadcast', payload: { event: 'change', payload: { collection, op, id } } });
   for (const ws of ears) if (ws.joined === 'realtime:' + topic(where)) setTimeout(() => ws.readyState === 1 && ws.onmessage && ws.onmessage({ data: frame }), 5);
@@ -77,14 +78,15 @@ export class Socket {
   }
   send(text) {
     const m = JSON.parse(text), reply = status => setTimeout(() => this.onmessage && this.onmessage({ data: JSON.stringify({ topic: m.topic, event: 'phx_reply', payload: { status, response: {} }, ref: m.ref }) }), 1);
-    if (m.event === 'phx_join') { if (!realtime.on) return reply('error'); this.joined = m.topic; reply('ok'); }
+    if (m.event === 'phx_join') { if (!realtime.on || !(m.payload && m.payload.config && m.payload.config.private === true)) return reply('error'); this.joined = m.topic; reply('ok'); }
     else if (m.event === 'heartbeat') reply('ok');
+    else if (m.event === 'broadcast') reply('error');   // nobody but the database sends on a persistable channel
   }
   close() { if (this.readyState === 3) return; this.readyState = 3; ears.delete(this); setTimeout(() => this.onclose && this.onclose({ code: 1000 }), 1); }
 }
 const owner = (uid, where) => crypto.createHash('sha256').update(uid + '\n' + where).digest('hex').slice(0, 32);
 const fns = {
-  me: (me, a) => ({ id: me, topic: topic(a.space) }),
+  me: (me, a) => older.on ? { id: me } : { id: me, topic: topic(a.space), keys: true },
   // a page at a time, about a megabyte, as the SQL does
   list: (me, a) => { name(a.collection);
     const all = inColl(a.space, a.collection).sort((x, y) => x.created - y.created || (x.id < y.id ? -1 : 1)), after = a.after;

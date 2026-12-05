@@ -123,9 +123,13 @@ create trigger persistable_count_truncate after truncate on public.persistable_o
 -- Live changes, over Supabase Realtime. After each write, everyone listening to the space hears which collection
 -- changed, how (create, update, delete or clear) and the object's id, never its contents. The channel's name is a
 -- keyed hash of where the space is (persistable_topic), so only a caller who can reach the space learns it, from
--- persistable_me. A public channel takes messages from anyone who knows its name, so a page treats what it hears only
--- as a hint: it fetches the object, or reads the collection again, and shows what is stored. Pushing never stops a
--- write: if Realtime is off or fails, the write stands, and pages that cannot listen ask instead (persistable_pulse).
+-- persistable_me. The channel is private: anyone with the publishable key may listen on a persistable channel whose
+-- name they know (the policy below), and nobody but the database may send on one, since there is no insert policy.
+-- Pushing never stops a write: if Realtime is off or fails, the write stands, and pages that cannot listen ask
+-- instead (persistable_pulse).
+drop policy if exists persistable_listen on realtime.messages;
+create policy persistable_listen on realtime.messages for select to anon, authenticated
+  using (realtime.topic() like 'persistable-%' and extension = 'broadcast');
 create or replace function public.persistable_topic(p_place text)
 returns text language sql stable security definer set search_path = '' as $$
   select 'persistable-' || substr(encode(extensions.hmac(convert_to('topic' || E'\n' || p_place, 'UTF8'), (select salt from public.persistable_settings where one), 'sha256'), 'hex'), 1, 32);
@@ -146,7 +150,7 @@ begin
     select t.space, t.collection, v_op as op, t.id from t join c using (space, collection) where c.n <= 20
     union all select c.space, c.collection, 'clear', null from c where c.n > 20
   loop
-    perform realtime.send(jsonb_build_object('collection', r.collection, 'op', r.op, 'id', r.id), 'change', public.persistable_topic(r.space), false);
+    perform realtime.send(jsonb_build_object('collection', r.collection, 'op', r.op, 'id', r.id), 'change', public.persistable_topic(r.space), true);
   end loop;
   return null;
 exception when others then
@@ -467,7 +471,9 @@ begin
   perform public.persistable_ask($1, 4096);
   -- with the channel this space's changes are told on (persistable_tell)
   v_access := public.persistable_access($1);
-  return json_build_object('id', v_access->>'who', 'topic', public.persistable_topic(v_access->>'place'));
+  -- keys: true says this project names circles (0.4.0 on): a page with a key checks for it first, since an older file
+  -- would ignore the key and put the circle's data in the open space
+  return json_build_object('id', v_access->>'who', 'topic', public.persistable_topic(v_access->>'place'), 'keys', true);
 end $$;
 
 -- A collection, a page at a time: about a megabyte of objects, oldest first, and where to go on from if there are
