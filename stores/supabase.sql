@@ -55,6 +55,11 @@ create table if not exists public.persistable_objects (
 -- how many bytes each person, and everyone together (who = ''), wrote in each recent minute; and how much the table holds
 create table if not exists public.persistable_spent (minute bigint not null, who text not null, bytes bigint not null, primary key (minute, who));
 create table if not exists public.persistable_total (one boolean primary key default true check (one), objects bigint not null, weight bigint not null);
+-- The store's own settings: the secret a site signs its tokens with (set by the owner: stores/SUPABASE.md, "Tokens"),
+-- and a random value made here once, which keys who a person is in a space reached by token, so a site's name for
+-- someone (an email address, say) cannot be found by trying guesses against `owner`.
+create table if not exists public.persistable_settings (one boolean primary key default true check (one), token_secret text, salt bytea not null default extensions.gen_random_bytes(32));
+insert into public.persistable_settings (one) values (true) on conflict do nothing;
 -- Held while the rest of this file sets them up, in the order a write first touches them. It matters only when the file is
 -- run in one transaction over a store that is in use: without it the file and the writers can each wait on the other.
 do $$ begin
@@ -74,6 +79,8 @@ revoke all on public.persistable_spent from public, anon, authenticated;
 
 alter table public.persistable_total enable row level security;
 revoke all on public.persistable_total from public, anon, authenticated;
+alter table public.persistable_settings enable row level security;
+revoke all on public.persistable_settings from public, anon, authenticated;
 
 -- What an object weighs against the table's limit: its data, and its names once for the row and once for each index
 -- they are in. An empty object with long names is not free.
@@ -150,42 +157,115 @@ $$;
 
 -- Who the caller is in this space. Also where the space's name is checked, and where a page on one site is kept out
 -- of a space named after another: a browser says which page is asking, and cannot lie about it.
-create or replace function public.persistable_who(p_space text)
-returns text language plpgsql stable set search_path = '' as $$
+-- the space's name, checked: a page may only reach a space named after another site's address from that site
+create or replace function public.persistable_space(p_space text)
+returns void language plpgsql stable set search_path = '' as $$
 declare v_origin text := nullif(current_setting('request.headers', true), '')::json ->> 'origin';
 begin
-  if auth.uid() is null then perform public.persistable_no(401, 'sign in first (an anonymous sign-in counts)'); end if;
   if p_space is null or p_space = '' or octet_length(p_space) > 200 or p_space ~ '[\x01-\x1f]' then perform public.persistable_no(404, 'no such address'); end if;
   if v_origin is not null and p_space ~ '^https?://' and p_space <> v_origin then perform public.persistable_no(403, 'this space belongs to another site'); end if;
-  return substr(encode(sha256(convert_to(auth.uid()::text || E'\n' || p_space, 'UTF8')), 'hex'), 1, 32);
 end $$;
+drop function if exists public.persistable_who(text);
+drop function if exists public.persistable_allow(int);
+-- only ever on the test project, between two commits
+drop function if exists public.persistable_place(json);
+drop function if exists public.persistable_owner(text);
+drop function if exists public.persistable_trusted(json);
 
--- Where a request is: the space as sent (checked by persistable_who), or, when it carries a key, a circle in it: the
--- space, a line break and the circle's name, the first 20 bytes of SHA-256 over 'persistable read key', a line break
--- and the key, in hex. worker.js names circles the same way (tests/circle.mjs fixes the value for one key), and a line
--- break cannot be sent in a space's name, so a circle never meets a space someone named.
-create or replace function public.persistable_place(p json)
-returns text language plpgsql stable set search_path = '' as $$
-declare v_space text := public.persistable_str(p->'space'); v_key text;
+-- base64url, as a token is written, to bytes; anything that is not base64url is no bytes at all
+create or replace function public.persistable_unbase64(p text)
+returns bytea language plpgsql immutable set search_path = '' as $$
 begin
-  perform public.persistable_who(v_space);
-  if p->'key' is null or json_typeof(p->'key') = 'null' then return v_space; end if;
-  v_key := public.persistable_str(p->'key');
-  if v_key is null or v_key !~ '^[A-Za-z0-9_-]{16,200}$' then perform public.persistable_no(400, 'a key is 16 to 200 letters, digits, - and _'); end if;
-  return v_space || E'\n' || substr(encode(sha256(convert_to('persistable read key' || E'\n' || v_key, 'UTF8')), 'hex'), 1, 40);
+  if p is null or p !~ '^[A-Za-z0-9_-]+$' or length(p) % 4 = 1 then return null; end if;
+  return decode(translate(p, '-_', '+/') || repeat('=', (4 - length(p) % 4) % 4), 'base64');
+exception when others then return null;
 end $$;
 
--- who the caller is in a place: one person is a different owner in every space, and in every circle
-create or replace function public.persistable_owner(p_place text)
-returns text language sql stable set search_path = '' as $$
-  select substr(encode(sha256(convert_to(auth.uid()::text || E'\n' || p_place, 'UTF8')), 'hex'), 1, 32);
-$$;
+-- A token from the page's own site, checked as worker.js checks one: HS256 with the store's token_secret, at most an
+-- hour long, for this space, saying who the person is (sub) unless it is the owner's. The answer: { person, read, owner }.
+create or replace function public.persistable_token(p_token text, p_space text)
+returns json language plpgsql stable set search_path = '' as $$
+declare v_secret text; v_parts text[]; v_head bytea; v_body bytea; v_mark bytea; v_said json; v_claim json; v_now numeric := extract(epoch from clock_timestamp());
+  v_exp numeric; v_owner boolean; v_read boolean; v_sub text;
+begin
+  select token_secret into v_secret from public.persistable_settings where one;
+  if v_secret is null or length(v_secret) < 32 then perform public.persistable_no(403, 'this store takes no tokens'); end if;
+  v_parts := string_to_array(coalesce(p_token, ''), '.');
+  if length(coalesce(p_token, '')) > 2000 or coalesce(array_length(v_parts, 1), 0) <> 3 then perform public.persistable_no(401, 'that is not a token this store signed'); end if;
+  v_head := public.persistable_unbase64(v_parts[1]); v_body := public.persistable_unbase64(v_parts[2]); v_mark := public.persistable_unbase64(v_parts[3]);
+  if v_head is null or v_body is null or v_mark is null or length(v_mark) <> 32 then perform public.persistable_no(401, 'that is not a token this store signed'); end if;
+  begin v_said := convert_from(v_head, 'UTF8')::json; exception when others then v_said := null; end;
+  if v_said is null or json_typeof(v_said) <> 'object' or json_typeof(v_said->'alg') is distinct from 'string' or v_said->>'alg' <> 'HS256' then perform public.persistable_no(401, 'that is not a token this store signed'); end if;
+  -- compared as hashes of the two, so how long the comparison takes says nothing about the right mark
+  if sha256(extensions.hmac(convert_to(v_parts[1] || '.' || v_parts[2], 'UTF8'), convert_to(v_secret, 'UTF8'), 'sha256')) <> sha256(v_mark) then
+    perform public.persistable_no(401, 'that is not a token this store signed');
+  end if;
+  begin v_claim := convert_from(v_body, 'UTF8')::json; if json_typeof(v_claim) <> 'object' then v_claim := null; end if; exception when others then v_claim := null; end;
+  if v_claim is null then perform public.persistable_no(401, 'that is not a token this store signed'); end if;
+  if json_typeof(v_claim->'exp') is distinct from 'number' then perform public.persistable_no(401, 'a token says when it runs out (exp)'); end if;
+  v_exp := (v_claim->>'exp')::numeric;
+  if v_exp <= v_now then perform public.persistable_no(401, 'this token has run out'); end if;
+  if v_exp > v_now + 3600 + 60 then perform public.persistable_no(401, 'a token lasts an hour at most'); end if;
+  if v_claim->'nbf' is not null and (json_typeof(v_claim->'nbf') <> 'number' or (v_claim->>'nbf')::numeric > v_now + 60) then perform public.persistable_no(401, 'this token is not good yet'); end if;
+  if json_typeof(v_claim->'space') is distinct from 'string' or v_claim->>'space' <> p_space then perform public.persistable_no(403, 'this token is for another space'); end if;
+  if (v_claim->'owner' is not null and json_typeof(v_claim->'owner') <> 'boolean') or (v_claim->'read' is not null and json_typeof(v_claim->'read') <> 'boolean') then
+    perform public.persistable_no(401, 'owner and read are true or false');
+  end if;
+  v_owner := coalesce((v_claim->>'owner')::boolean, false); v_read := coalesce((v_claim->>'read')::boolean, false);
+  if (v_claim->'sub' is not null and json_typeof(v_claim->'sub') <> 'null') or not v_owner then
+    begin v_sub := case when json_typeof(v_claim->'sub') = 'string' then v_claim->>'sub' end; exception when others then v_sub := null; end;
+    if v_sub is null or v_sub = '' or char_length(v_sub) > 200 or v_sub ~ '[\x01-\x1f]' then perform public.persistable_no(401, 'a token says who the person is (sub), in up to 200 characters'); end if;
+  end if;
+  return json_build_object('person', v_sub, 'read', v_read and not v_owner, 'owner', v_owner);
+end $$;
 
--- in a circle everyone holding the key is trusted: anyone may change `data` or delete, as with worker.js
-create or replace function public.persistable_trusted(p json)
-returns boolean language sql immutable set search_path = '' as $$
-  select p->'key' is not null and json_typeof(p->'key') <> 'null';
-$$;
+-- Where a request is, who sent it, and what they may do: { place, who, trusted, read, spender }.
+--   No key and no token: the space as sent; the caller must be signed in (an anonymous sign-in counts); the one rule
+--     holds.
+--   A key: a circle in that space, named the space, a line break and the first 20 bytes of SHA-256 over 'persistable
+--     read key', a line break and the key, in hex, as worker.js names one (tests/circle.mjs fixes the value for one
+--     key). Everyone holding the key is trusted: anyone may change `data` or delete.
+--   A token: the space it names with a line break and 'token' after it (no circle's name is 5 characters), reached no
+--     other way. The person is who the site says, keyed with the store's random value; the one rule holds. A token
+--     that only reads may not write, and the owner's token may change and delete anything. A page with a token does not
+--     sign in: it calls with the publishable key alone, so the token is the only thing that can be refused.
+--   `spender` is whose count a write is added to (persistable_allow): the signed-in user, or the person the token names.
+-- A line break cannot be sent in a space's name, so none of these meets a space someone named.
+create or replace function public.persistable_access(p json)
+returns json language plpgsql stable set search_path = '' as $$
+declare v_space text := public.persistable_str(p->'space'); v_key text; v_token text; v_told json; v_place text; v_salt bytea; v_who text;
+begin
+  perform public.persistable_space(v_space);
+  if p->'key' is not null and json_typeof(p->'key') <> 'null' then v_key := coalesce(public.persistable_str(p->'key'), ''); end if;
+  if p->'token' is not null and json_typeof(p->'token') <> 'null' then v_token := coalesce(public.persistable_str(p->'token'), ''); end if;
+  if v_key is not null and v_token is not null then perform public.persistable_no(400, 'send a token or a key, not both'); end if;
+  if v_token is not null then
+    v_told := public.persistable_token(v_token, v_space);
+    v_place := v_space || E'\n' || 'token';
+    if (v_told->>'owner')::boolean then return json_build_object('place', v_place, 'who', 'owner', 'trusted', true, 'read', false, 'spender', 'token-owner' || E'\n' || v_place); end if;
+    select salt into v_salt from public.persistable_settings where one;
+    v_who := substr(encode(extensions.hmac(convert_to(v_place || E'\n' || 'person' || E'\n' || (v_told->>'person'), 'UTF8'), v_salt, 'sha256'), 'hex'), 1, 32);
+    return json_build_object('place', v_place, 'who', v_who, 'trusted', false, 'read', (v_told->>'read')::boolean, 'spender', 'token' || E'\n' || v_who);
+  end if;
+  -- without a token, who someone is comes from their sign-in; with none, an owner check would compare with nothing
+  if auth.uid() is null then perform public.persistable_no(401, 'sign in first (an anonymous sign-in counts), or send a token'); end if;
+  if v_key is not null then
+    if v_key !~ '^[A-Za-z0-9_-]{16,200}$' then perform public.persistable_no(400, 'a key is 16 to 200 letters, digits, - and _'); end if;
+    v_place := v_space || E'\n' || substr(encode(sha256(convert_to('persistable read key' || E'\n' || v_key, 'UTF8')), 'hex'), 1, 40);
+  else
+    v_place := v_space;
+  end if;
+  -- one person is a different owner in every space and every circle (for an open space, the same value as before 0.4.0)
+  return json_build_object('place', v_place, 'who', substr(encode(sha256(convert_to(auth.uid()::text || E'\n' || v_place, 'UTF8')), 'hex'), 1, 32),
+    'trusted', v_key is not null, 'read', false, 'spender', auth.uid()::text);
+end $$;
+
+-- a write by a token that only reads is refused
+create or replace function public.persistable_writes(p_access json)
+returns void language plpgsql immutable set search_path = '' as $$
+begin
+  if (p_access->>'read')::boolean then perform public.persistable_no(403, 'this token only reads'); end if;
+end $$;
 
 create or replace function public.persistable_name(p_collection text)
 returns void language plpgsql volatile set search_path = '' as $$
@@ -266,11 +346,12 @@ end $$;
 -- is only read. Everyone's allowance stops only those who have written more than half a megabyte themselves this
 -- minute: whoever is using it up, someone adding a note or ticking a box is not the one turned away. Three times
 -- everyone's allowance is where it stops for all.
-create or replace function public.persistable_allow(p_bytes int)
+create or replace function public.persistable_allow(p_bytes int, p_spender text)
 returns void language plpgsql volatile set search_path = '' as $$
 declare v_minute bigint := public.persistable_now() / 60000; v_mine bigint; v_total bigint;
 begin
-  insert into public.persistable_spent as s (minute, who, bytes) values (v_minute, auth.uid()::text, p_bytes)
+  if p_spender is null or p_spender = '' then perform public.persistable_no(401, 'sign in first (an anonymous sign-in counts), or send a token'); end if;
+  insert into public.persistable_spent as s (minute, who, bytes) values (v_minute, p_spender, p_bytes)
     on conflict (minute, who) do update set bytes = s.bytes + excluded.bytes returning s.bytes into v_mine;
   if v_mine > 10485760 then perform public.persistable_no(429, 'you are writing too much at once; try again in a minute'); end if;
   select bytes into v_total from public.persistable_spent where minute = v_minute and who = '';
@@ -330,9 +411,9 @@ begin
   end if;
 end $$;
 
-revoke all on function public.persistable_no(int, text), public.persistable_now(), public.persistable_ask(json, int), public.persistable_who(text), public.persistable_place(json), public.persistable_owner(text), public.persistable_trusted(json), public.persistable_name(text),
+revoke all on function public.persistable_no(int, text), public.persistable_now(), public.persistable_ask(json, int), public.persistable_space(text), public.persistable_unbase64(text), public.persistable_token(text, text), public.persistable_access(json), public.persistable_writes(json), public.persistable_name(text),
   public.persistable_id(text), public.persistable_part(json), public.persistable_merge(json, json), public.persistable_json(public.persistable_objects), public.persistable_hold(text),
-  public.persistable_spend(int), public.persistable_allow(int), public.persistable_take(), public.persistable_plain(), public.persistable_room(bigint, boolean, int), public.persistable_str(json),
+  public.persistable_spend(int), public.persistable_allow(int, text), public.persistable_take(), public.persistable_plain(), public.persistable_room(bigint, boolean, int), public.persistable_str(json),
   public.persistable_weight(text, text, text, text, int), public.persistable_count()
   from public, anon, authenticated;
 
@@ -342,7 +423,7 @@ create or replace function public.persistable_me(json)
 returns json language plpgsql security definer set search_path = '' stable as $$
 begin
   perform public.persistable_ask($1, 4096);
-  return json_build_object('id', public.persistable_owner(public.persistable_place($1)));
+  return json_build_object('id', public.persistable_access($1)->>'who');
 end $$;
 
 -- A collection, a page at a time: about a megabyte of objects, oldest first, and where to go on from if there are
@@ -354,7 +435,7 @@ declare v_space text; v_collection text; v_after json := $1->'after'; v_c bigint
         v_rows json; v_kept bigint; v_all bigint; v_last_c bigint; v_last_i text;
 begin
   perform public.persistable_ask($1, 4096);
-  v_space := public.persistable_place($1); v_collection := public.persistable_str($1->'collection');
+  v_space := public.persistable_access($1)->>'place'; v_collection := public.persistable_str($1->'collection');
   perform public.persistable_name(v_collection);
   if v_after is not null and json_typeof(v_after) <> 'null' then
     if json_typeof(v_after) <> 'array' or coalesce(v_after->>0, '') !~ '^[0-9]{1,18}$' or public.persistable_str(v_after->1) is null then
@@ -382,21 +463,22 @@ returns json language plpgsql security definer set search_path = '' stable as $$
 declare v_space text; v_collection text; v_id text;
 begin
   perform public.persistable_ask($1, 4096);
-  v_space := public.persistable_place($1); v_collection := public.persistable_str($1->'collection'); v_id := public.persistable_str($1->'id');
+  v_space := public.persistable_access($1)->>'place'; v_collection := public.persistable_str($1->'collection'); v_id := public.persistable_str($1->'id');
   perform public.persistable_name(v_collection); perform public.persistable_id(v_id);
   return (select public.persistable_json(o) from public.persistable_objects o where o.space = v_space and o.collection = v_collection and o.id = v_id);
 end $$;
 
 create or replace function public.persistable_create(json)
 returns json language plpgsql security definer set search_path = '' set lock_timeout = '3s' as $$
-declare v_space text; v_collection text; v_body json; v_who text;
+declare v_space text; v_collection text; v_body json; v_who text; v_access json;
         v_id text; v_parent text; v_data json; v_open json; v_n bigint; v_b bigint; v_size int; v_cost int; v_now bigint;
         v_row public.persistable_objects;
 begin
   perform public.persistable_plain();
   perform public.persistable_ask($1, 131072);
-  v_space := public.persistable_place($1); v_collection := public.persistable_str($1->'collection'); v_body := $1->'body';
-  v_who := public.persistable_owner(v_space);
+  v_access := public.persistable_access($1); perform public.persistable_writes(v_access);
+  v_space := v_access->>'place'; v_collection := public.persistable_str($1->'collection'); v_body := $1->'body';
+  v_who := v_access->>'who';
   perform public.persistable_name(v_collection);
   if json_typeof(v_body) is distinct from 'object' then perform public.persistable_no(400, 'data and open must be objects'); end if;
   if coalesce(json_typeof(v_body->'id'), 'null') not in ('string', 'null') or coalesce(json_typeof(v_body->'parent'), 'null') not in ('string', 'null') then
@@ -423,7 +505,7 @@ begin
   perform public.persistable_room(public.persistable_weight(v_space, v_collection, v_id, v_parent, v_size), true, v_size);
   -- charged what it weighs, names and all; these are the last things that can say no, and nothing is written before them
   v_cost := least(public.persistable_weight(v_space, v_collection, v_id, v_parent, v_size), 2000000)::int;
-  perform public.persistable_allow(v_cost);
+  perform public.persistable_allow(v_cost, v_access->>'spender');
   perform public.persistable_take();
   v_now := public.persistable_now();
   insert into public.persistable_objects (space, collection, id, owner, parent, created, updated, data, open, bytes)
@@ -435,14 +517,15 @@ end $$;
 
 create or replace function public.persistable_patch(json)
 returns json language plpgsql security definer set search_path = '' set lock_timeout = '3s' as $$
-declare v_space text; v_collection text; v_id text; v_parts json; v_who text; v_has_data boolean; v_has_open boolean;
+declare v_space text; v_collection text; v_id text; v_parts json; v_who text; v_has_data boolean; v_has_open boolean; v_access json;
         v_was record; v_sent_data json; v_sent_open json; v_data json; v_open json;
         v_b bigint; v_size int; v_written int; v_now bigint; v_seen text;
 begin
   perform public.persistable_plain();
   perform public.persistable_ask($1, 131072);
-  v_space := public.persistable_place($1); v_collection := public.persistable_str($1->'collection'); v_id := public.persistable_str($1->'id'); v_parts := $1->'parts';
-  v_who := public.persistable_owner(v_space);
+  v_access := public.persistable_access($1); perform public.persistable_writes(v_access);
+  v_space := v_access->>'place'; v_collection := public.persistable_str($1->'collection'); v_id := public.persistable_str($1->'id'); v_parts := $1->'parts';
+  v_who := v_access->>'who';
   perform public.persistable_name(v_collection); perform public.persistable_id(v_id);
   if json_typeof(v_parts) is distinct from 'object' then perform public.persistable_no(400, 'data and open must be objects'); end if;
   -- a part that was sent, whatever it was sent as: null and "words" are refused below, not passed over
@@ -463,7 +546,7 @@ begin
     exit when v_try = 2 and v_was.mark = v_seen;
     v_seen := v_was.mark;
     if not (v_has_data or v_has_open) then perform public.persistable_no(400, 'send data, open or both'); end if;
-    if v_has_data and v_was.owner <> v_who and not public.persistable_trusted($1) then perform public.persistable_no(403, 'only whoever created this can change its data'); end if;
+    if v_has_data and v_was.owner <> v_who and not (v_access->>'trusted')::boolean then perform public.persistable_no(403, 'only whoever created this can change its data'); end if;
     v_data := case when v_has_data then public.persistable_merge(v_was.data, v_sent_data) else v_was.data end;
     v_open := case when v_has_open then public.persistable_merge(v_was.open, v_sent_open) else v_was.open end;
     -- the open part is anyone's to change, so it has a small limit of its own: nobody can pad it until the author's own words no longer fit
@@ -481,7 +564,7 @@ begin
   v_written := case when v_has_data then octet_length(v_data::text) else 0 end + case when v_has_open then octet_length(v_open::text) else 0 end;
   perform public.persistable_room(v_size - v_was.bytes, false, v_written);
   -- charged for the part that will be written; these are the last things that can say no, and nothing is written before them
-  perform public.persistable_allow(200 + v_written);
+  perform public.persistable_allow(200 + v_written, v_access->>'spender');
   perform public.persistable_take();
   -- Only a part that was sent is written again: the other is left where it lies, however big it is. And always later
   -- than it was, so a change is never missed by someone comparing times.
@@ -499,17 +582,18 @@ end $$;
 
 create or replace function public.persistable_remove(json)
 returns void language plpgsql security definer set search_path = '' set lock_timeout = '3s' as $$
-declare v_space text; v_collection text; v_id text; v_who text; v_owner text;
+declare v_space text; v_collection text; v_id text; v_who text; v_owner text; v_access json;
 begin
   perform public.persistable_plain();
   perform public.persistable_ask($1, 4096);
-  v_space := public.persistable_place($1); v_collection := public.persistable_str($1->'collection'); v_id := public.persistable_str($1->'id');
-  v_who := public.persistable_owner(v_space);
+  v_access := public.persistable_access($1); perform public.persistable_writes(v_access);
+  v_space := v_access->>'place'; v_collection := public.persistable_str($1->'collection'); v_id := public.persistable_str($1->'id');
+  v_who := v_access->>'who';
   perform public.persistable_name(v_collection); perform public.persistable_id(v_id);
   perform public.persistable_hold(v_space);
   select owner into v_owner from public.persistable_objects where space = v_space and collection = v_collection and id = v_id;
   if not found then perform public.persistable_no(404, 'missing'); end if;
-  if v_owner <> v_who and not public.persistable_trusted($1) then perform public.persistable_no(403, 'only whoever created this can delete it'); end if;
+  if v_owner <> v_who and not (v_access->>'trusted')::boolean then perform public.persistable_no(403, 'only whoever created this can delete it'); end if;
   perform public.persistable_take();
   delete from public.persistable_objects where space = v_space and collection = v_collection and id = v_id;   -- its children go with it
 end $$;
@@ -522,15 +606,16 @@ returns json language plpgsql security definer set search_path = '' stable as $$
 declare v_space text;
 begin
   perform public.persistable_ask($1, 4096);
-  v_space := public.persistable_place($1);
+  v_space := public.persistable_access($1)->>'place';
   return coalesce((select json_object_agg(c.collection, c.n || ':' || c.latest || ':' || c.total) from (
     select collection, count(*) as n, max(updated) as latest, sum(updated) as total from public.persistable_objects where space = v_space group by collection) c), '{}'::json);
 end $$;
 
 revoke all on function public.persistable_me(json), public.persistable_list(json), public.persistable_get(json), public.persistable_create(json),
-  public.persistable_patch(json), public.persistable_remove(json), public.persistable_pulse(json) from public, anon;
+  public.persistable_patch(json), public.persistable_remove(json), public.persistable_pulse(json) from public;
+-- anon too: a page with a token calls with the publishable key alone, and without a token anon is refused (persistable_access)
 grant execute on function public.persistable_me(json), public.persistable_list(json), public.persistable_get(json), public.persistable_create(json),
-  public.persistable_patch(json), public.persistable_remove(json), public.persistable_pulse(json) to authenticated;
+  public.persistable_patch(json), public.persistable_remove(json), public.persistable_pulse(json) to anon, authenticated;
 
 -- Keep-alive (optional; see stores/SUPABASE.md, "Keep a quiet project awake"). A free project is paused after about a
 -- week with no activity. This is the smallest real query there is, open to the publishable key alone, so a scheduled

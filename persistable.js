@@ -187,14 +187,16 @@
        an empty circle of their own (key: 'link'), or land in the open space anyone can write to. */
     if (opt.read != null) throw new Error('persistable: read keys were removed in 0.3.0. Use key: \'link\' for a circle, or a token that only reads (docs/access.md)');
     var held = null;   // the circle, once worked out below
-    var store = build(opt, { root: root, space: space, storage: box, fetch: opt.fetch || root.fetch.bind(root), random: random, hex: hex, mark: mark, key: function () { return held ? held.key : null; } });
     /* the same for a token: a store that ignored it would put the visitor in the open space named after the page. And a
        token option that is there with nothing in it (a function that was never defined) is a mistake, not a choice. */
     if (Object.prototype.hasOwnProperty.call(opt, 'token') && typeof opt.token !== 'function') throw new Error('persistable: token is a function that returns a token from your server');
+    if (opt.token != null && (opt.key || opt.space)) throw new Error('persistable: with a token, leave out key and space: the token says them');
+    var kit = { root: root, space: space, storage: box, fetch: opt.fetch || root.fetch.bind(root), random: random, hex: hex, mark: mark, key: function () { return held ? held.key : null; } };
+    kit.token = opt.token != null ? tickets(opt, kit) : null;   // a token from the page's own site: asked for, renewed and rested here, for every store
+    var store = build(opt, kit);
     if (opt.token != null && !store.token) throw new Error('persistable: this store takes no tokens');
     /* a key asked for and not kept would be a page that thinks its data is among friends when it is open to all */
     if (opt.key && !store.keys) throw new Error('persistable: this store has no link keys');
-    if (opt.key && opt.token != null) throw new Error('persistable: with a token, leave out key and space: the token says them');
     /* only now, with a store that takes keys: a page refused above must not have had its address bar changed */
     if (opt.key) held = circle(opt, box, 'persistable.key.' + String(opt.url || '').trim().replace(/\/+$/, '') + '|' + space);
     /* The store's own patterns for a collection name and an id. They are checked here as well, before either becomes
@@ -437,8 +439,11 @@
      Nothing is kept in the browser: who the visitor is, and which space they are in, is in the token, and the token is
      asked for again each visit. What the token says is read here only to know where to send it and when to renew it;
      whether it is true is the store's to check. */
-  function byToken(opt, kit, url, Socket) {
-    var mark = kit.mark, held = null, asking = null, first = null;
+  /* Tokens from the page's own site, for every store: asked for when needed, renewed before they run out, and rested
+     when the site or the store keeps refusing. A store sends get()'s token and, with each answer, tells heard() the
+     status: heard() says whether to ask again, once, with a new token. */
+  function tickets(opt, kit) {
+    var held = null, asking = null, first = null;
     /* A token is renewed a little before it runs out, so none is sent in its last moments: 30 seconds before, or a
        quarter of its life when that is less. How long it has is counted from when it arrived, by the token's own
        account of its life (exp less iat), so a browser whose clock is wrong still keeps it for as long as it is good.
@@ -491,6 +496,26 @@
       });
       return mine;
     }
+    /* An answer from the store. A 401 the first time: the store no longer takes this token (its clock is ahead of ours,
+       say), so ask the site for another, once (the answer is true). A 401 again: the store does not take this site's
+       tokens just now (the two do not share a secret, or the site's clock is far out). Asking the site again for every
+       call would not change that, so it rests as it does when the site itself fails. Its rest is counted apart from
+       the site's, and only an answer from the store that is not a refusal ends it: the site goes on handing tokens
+       over without trouble all the while, the same one each time if it likes. Calls refused together count once: the
+       first starts the rest, and the others find it started. */
+    function heard(t, status, refused) {
+      if (status === 401 && !refused) return true;
+      if (status === 401) {
+        if (held && held.token === t.token) held = null;
+        if (!(shunErr && tick() < shunUntil)) { shun = Math.min(shun ? shun * 2 : 2000, 60000); shunErr = new Error('persistable: the store refused the token the site gave'); shunErr.status = 401; shunUntil = tick() + shun; }
+      } else { shun = 0; shunErr = null; }
+      return false;
+    }
+    return { get: ticket, heard: heard, says: function () { return held || last; }, held: function () { return held; }, tick: tick };
+  }
+
+  function byToken(opt, kit, url, Socket) {
+    var mark = kit.mark, tix = kit.token, ticket = tix.get, tick = tix.tick;
     var where = function (t, path, more) { return url + '/v1/s/' + encodeURIComponent(t.space) + '/' + path + '?token=' + t.token + (more ? '&' + more : ''); };
     function call(method, path, body, what, refused) {
       return ticket(refused).then(function (t) {
@@ -498,18 +523,7 @@
         if (body !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
         return kit.fetch(where(t, path), init).then(function (r) { mark(r.status < 500); return r; }, function (e) { mark(false); throw e; }).then(function (r) {
           if (r.status === 204) return null;
-          /* the store no longer takes this token (its clock is ahead of ours, say): ask the site for another, once */
-          if (r.status === 401 && !refused) return call(method, path, body, what, t.token);
-          /* refused twice running: the store does not take this site's tokens just now (the two do not share a secret,
-             or the site's clock is far out). Asking the site again for every call would not change that, so it rests
-             as it does when the site itself fails. */
-          /* (its rest is counted apart from the site's, and only an answer from the store that is not a refusal ends
-             it: the site goes on handing tokens over without trouble all the while, the same one each time if it likes.
-             Calls refused together count once: the first starts the rest, and the others find it started.) */
-          if (r.status === 401) {
-            if (held && held.token === t.token) held = null;
-            if (!(shunErr && tick() < shunUntil)) { shun = Math.min(shun ? shun * 2 : 2000, 60000); shunErr = new Error('persistable: the store refused the token the site gave'); shunErr.status = 401; shunUntil = tick() + shun; }
-          } else { shun = 0; shunErr = null; }
+          if (tix.heard(t, r.status, refused)) return call(method, path, body, what, t.token);   // once, with a new token
           return r.text().then(function (text) {
             var j = null; try { j = text ? JSON.parse(text) : null; } catch (_) { j = null; }
             if (!r.ok) { var e = new Error('persistable: ' + what + ' failed (' + r.status + ') ' + ((j && j.message) || '')); e.status = r.status; e.detail = (j && j.message) || null; throw e; }
@@ -571,8 +585,8 @@
       token: true,
       told: function () { return ticket(); },
       /* what the token in hand says, or null before the first */
-      says: function () { return held || last; },
-      me: function () { return call('GET', '_me', undefined, 'whoami').then(function (me) { if (me && held && held.name !== null) me.name = held.name; return me; }); },
+      says: tix.says,
+      me: function () { return call('GET', '_me', undefined, 'whoami').then(function (me) { var h = tix.held(); if (me && h && h.name !== null) me.name = h.name; return me; }); },
       list: function (name) { return call('GET', name, undefined, 'list'); },
       get: function (name, id) { return call('GET', at(name, id), undefined, 'get').catch(function (e) { if (e.status === 404 && e.detail === 'missing') return null; throw e; }); },
       create: function (name, body) { return call('POST', name, body, 'create'); },
