@@ -61,9 +61,30 @@ function access(uid, a) {
   const where = place(a.space, a.key);
   return { where, me: owner(uid, where), trusted: hasKey, read: false };
 }
+/* Realtime: the channel a space's changes are told on, and the sockets listening (persistable_topic, persistable_tell) */
+const topic = where => 'persistable-' + crypto.createHmac('sha256', salt).update('topic\n' + where).digest('hex').slice(0, 32);
+const ears = new Set();
+export const realtime = { on: true };   // false: Realtime turned off in the project, so joins are refused
+function tell(where, collection, op, id) {
+  const frame = JSON.stringify({ topic: 'realtime:' + topic(where), event: 'broadcast', payload: { event: 'change', payload: { collection, op, id } } });
+  for (const ws of ears) if (ws.joined === 'realtime:' + topic(where)) setTimeout(() => ws.readyState === 1 && ws.onmessage && ws.onmessage({ data: frame }), 5);
+}
+export class Socket {
+  constructor(address) {
+    this.readyState = 0; this.joined = null;
+    if (!/\/realtime\/v1\/websocket\?apikey=[^&]+&vsn=1\.0\.0$/.test(address)) throw new Error('mock realtime: unexpected address ' + address);
+    setTimeout(() => { this.readyState = 1; ears.add(this); this.onopen && this.onopen(); }, 1);
+  }
+  send(text) {
+    const m = JSON.parse(text), reply = status => setTimeout(() => this.onmessage && this.onmessage({ data: JSON.stringify({ topic: m.topic, event: 'phx_reply', payload: { status, response: {} }, ref: m.ref }) }), 1);
+    if (m.event === 'phx_join') { if (!realtime.on) return reply('error'); this.joined = m.topic; reply('ok'); }
+    else if (m.event === 'heartbeat') reply('ok');
+  }
+  close() { if (this.readyState === 3) return; this.readyState = 3; ears.delete(this); setTimeout(() => this.onclose && this.onclose({ code: 1000 }), 1); }
+}
 const owner = (uid, where) => crypto.createHash('sha256').update(uid + '\n' + where).digest('hex').slice(0, 32);
 const fns = {
-  me: (me) => ({ id: me }),
+  me: (me, a) => ({ id: me, topic: topic(a.space) }),
   // a page at a time, about a megabyte, as the SQL does
   list: (me, a) => { name(a.collection);
     const all = inColl(a.space, a.collection).sort((x, y) => x.created - y.created || (x.id < y.id ? -1 : 1)), after = a.after;
@@ -138,7 +159,13 @@ export default async function fetch(address, init = {}) {
     who(body.space, headers.get('Origin'));
     const at = access(uid, body);
     if (at.read && (fn === 'create' || fn === 'patch' || fn === 'remove' || fn === 'clear')) no(403, 'this token only reads');
+    const before = fn === 'remove' || fn === 'clear' ? new Set([...rows.keys()]) : null;
     const out = fns[fn](at.me, Object.assign({}, body, { space: at.where, trusted: at.trusted }));
+    if (fn === 'create' || fn === 'patch') tell(at.where, body.collection, fn === 'create' ? 'create' : 'update', out.id);
+    if (before) {   // what went, told as persistable_tell tells it: one message each, or "clear" for more than 20 in a collection
+      const gone = new Map(); for (const k of before) if (!rows.has(k)) { const [, c, id] = k.split(SEP); gone.set(c, (gone.get(c) || []).concat(id)); }
+      for (const [c, ids] of gone) if (ids.length > 20) tell(at.where, c, 'clear', null); else ids.forEach(id => tell(at.where, c, 'delete', id));
+    }
     return out === undefined ? reply(204) : reply(200, out);
   } catch (e) { if (e instanceof No) return reply(e.status, { code: 'PT' + e.status, message: e.message }); throw e; }
 }

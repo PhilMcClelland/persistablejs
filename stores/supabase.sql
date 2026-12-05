@@ -33,8 +33,8 @@
 --     `vacuum full public.persistable_objects;` gives the disk back.
 -- All of these numbers are in the functions below. The running totals are kept by triggers, in persistable_total; to
 -- empty a space use `delete`, and if a total is ever in doubt, running this file again counts afresh.
--- Not here: live push (the client asks persistable_pulse every few seconds), and an owner's
--- secret. The owner is whoever can open the SQL editor:
+-- Changes are pushed over Realtime (persistable_tell); a page that cannot listen asks persistable_pulse instead. The
+-- owner reaches a space with an owner's token (persistable_clear, stores/SUPABASE.md "Tokens"), or in the SQL editor:
 --   delete from public.persistable_objects where space = '…';                       -- a whole space
 --   delete from public.persistable_objects where space = '…' and collection = '…';  -- one collection
 
@@ -119,6 +119,46 @@ create trigger persistable_count_insert after insert on public.persistable_objec
 create trigger persistable_count_update after update on public.persistable_objects referencing old table as gone new table as fresh for each statement execute function public.persistable_count();
 create trigger persistable_count_delete after delete on public.persistable_objects referencing old table as gone for each statement execute function public.persistable_count();
 create trigger persistable_count_truncate after truncate on public.persistable_objects for each statement execute function public.persistable_count();
+
+-- Live changes, over Supabase Realtime. After each write, everyone listening to the space hears which collection
+-- changed, how (create, update, delete or clear) and the object's id, never its contents. The channel's name is a
+-- keyed hash of where the space is (persistable_topic), so only a caller who can reach the space learns it, from
+-- persistable_me. A public channel takes messages from anyone who knows its name, so a page treats what it hears only
+-- as a hint: it fetches the object, or reads the collection again, and shows what is stored. Pushing never stops a
+-- write: if Realtime is off or fails, the write stands, and pages that cannot listen ask instead (persistable_pulse).
+create or replace function public.persistable_topic(p_place text)
+returns text language sql stable security definer set search_path = '' as $$
+  select 'persistable-' || substr(encode(extensions.hmac(convert_to('topic' || E'\n' || p_place, 'UTF8'), (select salt from public.persistable_settings where one), 'sha256'), 'hex'), 1, 32);
+$$;
+
+create or replace function public.persistable_tell()
+returns trigger language plpgsql security definer set search_path = '' as $$
+declare v_rows jsonb; v_op text := case tg_op when 'INSERT' then 'create' when 'UPDATE' then 'update' else 'delete' end; r record;
+begin
+  -- a trigger has only the transition table for its own kind of write, so each is read on its own
+  if tg_op = 'DELETE' then select jsonb_agg(jsonb_build_array(g.space, g.collection, g.id)) into v_rows from gone g;
+  else select jsonb_agg(jsonb_build_array(f.space, f.collection, f.id)) into v_rows from fresh f; end if;
+  -- one message for each object; when one statement touched many in a collection (a clear, a parent and its
+  -- children), one "clear" instead, and pages read the collection again
+  for r in
+    with t as (select e->>0 as space, e->>1 as collection, e->>2 as id from jsonb_array_elements(coalesce(v_rows, '[]'::jsonb)) e),
+    c as (select space, collection, count(*) as n from t group by space, collection)
+    select t.space, t.collection, v_op as op, t.id from t join c using (space, collection) where c.n <= 20
+    union all select c.space, c.collection, 'clear', null from c where c.n > 20
+  loop
+    perform realtime.send(jsonb_build_object('collection', r.collection, 'op', r.op, 'id', r.id), 'change', public.persistable_topic(r.space), false);
+  end loop;
+  return null;
+exception when others then
+  raise warning 'persistable: could not tell listeners: %', sqlerrm;   -- in the project's logs; the write stands
+  return null;
+end $$;
+drop trigger if exists persistable_tell_insert on public.persistable_objects;
+drop trigger if exists persistable_tell_update on public.persistable_objects;
+drop trigger if exists persistable_tell_delete on public.persistable_objects;
+create trigger persistable_tell_insert after insert on public.persistable_objects referencing new table as fresh for each statement execute function public.persistable_tell();
+create trigger persistable_tell_update after update on public.persistable_objects referencing new table as fresh for each statement execute function public.persistable_tell();
+create trigger persistable_tell_delete after delete on public.persistable_objects referencing old table as gone for each statement execute function public.persistable_tell();
 -- counted afresh each time this file is run, with writers kept waiting while it counts so that none is missed
 do $$ begin
   perform 1 from public.persistable_total where one for update;   -- the total first and then the table, as a write takes them
@@ -415,16 +455,19 @@ end $$;
 revoke all on function public.persistable_no(int, text), public.persistable_now(), public.persistable_ask(json, int), public.persistable_space(text), public.persistable_unbase64(text), public.persistable_token(text, text), public.persistable_access(json), public.persistable_writes(json), public.persistable_name(text),
   public.persistable_id(text), public.persistable_part(json), public.persistable_merge(json, json), public.persistable_json(public.persistable_objects), public.persistable_hold(text),
   public.persistable_spend(int), public.persistable_allow(int, text), public.persistable_take(), public.persistable_plain(), public.persistable_room(bigint, boolean, int), public.persistable_str(json),
-  public.persistable_weight(text, text, text, text, int), public.persistable_count()
+  public.persistable_weight(text, text, text, text, int), public.persistable_count(), public.persistable_topic(text), public.persistable_tell()
   from public, anon, authenticated;
 
 -- Every function below takes the request as one value, { space, collection?, id?, body?, parts? }.
 
 create or replace function public.persistable_me(json)
 returns json language plpgsql security definer set search_path = '' stable as $$
+declare v_access json;
 begin
   perform public.persistable_ask($1, 4096);
-  return json_build_object('id', public.persistable_access($1)->>'who');
+  -- with the channel this space's changes are told on (persistable_tell)
+  v_access := public.persistable_access($1);
+  return json_build_object('id', v_access->>'who', 'topic', public.persistable_topic(v_access->>'place'));
 end $$;
 
 -- A collection, a page at a time: about a megabyte of objects, oldest first, and where to go on from if there are

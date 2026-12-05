@@ -32,7 +32,7 @@ The session store is left out of the table: it keeps one tab's objects in `sessi
 | Where the data is | Your Cloudflare account | Your Postgres |
 | Setup | One deploy | A project, a setting and one SQL file |
 | A person is | A secret the browser makes up | An anonymous sign-in (with a token, none) |
-| Changes arrive | Pushed, at once, saying what changed | Asked for every few seconds, saying which collection |
+| Changes arrive | Pushed, at once, with the object | Pushed, at once; the client fetches the object |
 | Link keys | Yes | Yes |
 | Tokens from your own site | Yes | Yes |
 | The owner's way in | `ADMIN_SECRET`, or an owner's token | An owner's token, or the SQL editor |
@@ -41,7 +41,7 @@ The session store is left out of the table: it keeps one tab's objects in `sessi
 | Writes in a minute | No limit | 10 MB a person; past 100 MB in all, only light writers go on |
 | Text it will not keep | None | A NUL character, or half of an emoji (a lone surrogate) |
 
-A store that polls costs one full read of a collection for each change to it while someone subscribes, and changes arrive a few seconds late. That is the whole difference a page can notice.
+Where a store cannot push (Supabase with Realtime off or out of connections), the client asks every few seconds instead: each change to a collection then costs one full read of it while someone subscribes, and arrives a few seconds late. That is the whole difference a page can notice.
 
 ## Writing a store
 

@@ -12,9 +12,9 @@
    public), space, poll (how often to ask what changed, in ms; 4000 unless set).
 
    How it differs from the Worker. People are signed in anonymously (no account, no redirect), and the session is kept
-   in localStorage under "persistable.supabase.<url>". There is no live connection: the client asks every few seconds
-   which collections changed, so watch() hears a collection's name without what changed in it; subscribe() still hands
-   over each change, which the client works out by reading the collection again. Keys (circles) and tokens work as with the Worker; with a token nobody signs in. Values are kept as the text that was sent, so a number too big for a page (1e400) reads
+   in localStorage under "persistable.supabase.<url>". Changes are pushed over Supabase Realtime, saying which
+   object changed but not what it holds, so the client fetches it (or, where Realtime cannot be had, asks every few
+   seconds which collections changed). Keys (circles) and tokens work as with the Worker; with a token nobody signs in. Values are kept as the text that was sent, so a number too big for a page (1e400) reads
    back as Infinity, where the Worker would have stored null. Talks to the project over plain HTTPS; no SDK. */
 (function (root) {
   'use strict';
@@ -124,7 +124,75 @@
         session.until = 0; return signedIn().then(send);
       }).then(function (r) { if (!r.ok) throw refused(what, r); return r.json; });
     }
+    /* ---- live changes, over Supabase Realtime: a public channel named by persistable_me, joined with the
+       publishable key (the Phoenix protocol, JSON, no SDK). The project says which object changed, never what it now
+       holds, and anyone who knows the channel's name could say the same, so what is heard is only a hint: an update
+       or a create is fetched, and a delete or a clear has the collection read again, so a page shows what is stored.
+       While Realtime cannot be had (no WebSocket, a project on an older stores/supabase.sql, Realtime turned off, the
+       line down), the client asks pulse() every few seconds instead, says so once in the console, and goes on trying
+       Realtime, less often each time. ---- */
+    var Socket = opt.WebSocket === undefined ? root.WebSocket : opt.WebSocket;
+    function listen(ear) {
+      var ws = null, off = false, timer = null, beat = null, wait = 2000, polling = null, said = false, ref = 0;
+      /* while the live line is down, ask instead; it stops once the line is up again */
+      function ask(why) {
+        if (off || polling) return;
+        if (!said && root.console) { said = true; root.console.info('persistable supabase: live changes are not available (' + why + '); asking every few seconds until they are'); }
+        polling = kit.poll(ear);
+      }
+      function quiet() { if (polling) { var p = polling; polling = null; p(); } }
+      function retry(why) {
+        if (off) return;
+        ask(why);
+        clearTimeout(timer); timer = setTimeout(open, wait); wait = Math.min(wait * 2, 300000);
+      }
+      function open() {
+        if (off) return;
+        call('me', {}, 'whoami').then(function (me) {
+          if (off) return;
+          if (!me || typeof me.topic !== 'string') { ask('the project is on an older stores/supabase.sql'); return; }   // asked for good: there is no channel to wait for
+          var mine, topic = 'realtime:' + me.topic, up = false;
+          try { mine = ws = new Socket(url.replace(/^http/, 'ws') + '/realtime/v1/websocket?apikey=' + encodeURIComponent(apiKey) + '&vsn=1.0.0'); } catch (_) { retry('no connection to Realtime'); return; }
+          var say = function (o) { try { mine.send(JSON.stringify(o)); } catch (_) { /* closing */ } };
+          var end = function () { try { mine.close(); } catch (_) { /* gone */ } };
+          mine.onopen = function () { say({ topic: topic, event: 'phx_join', payload: { config: { broadcast: { self: false, ack: false }, presence: { key: '' }, private: false } }, ref: String(++ref), join_ref: '1' }); };
+          mine.onmessage = function (e) {
+            if (mine !== ws) return;
+            var m = null; try { m = JSON.parse(String(e.data)); } catch (_) { return; }
+            if (!m || m.topic === 'phoenix') return;
+            if (m.event === 'phx_reply' && !up) {
+              if (!m.payload || m.payload.status !== 'ok') { end(); return; }   // refused (Realtime turned off, say)
+              up = true; wait = 2000; quiet(); mark(true); ear.state(true);
+              beat = setInterval(function () { say({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: String(++ref) }); }, 25000);
+              return;
+            }
+            if (m.event === 'phx_error' || m.event === 'phx_close') { end(); return; }
+            if (m.event !== 'broadcast' || !m.payload || m.payload.event !== 'change') return;
+            var w = m.payload.payload;
+            if (!w || typeof w.collection !== 'string') return;
+            /* a create or update names its object, which the client fetches; anything else is "read it again" */
+            if ((w.op === 'create' || w.op === 'update') && typeof w.id === 'string') ear.change(w.collection, { collection: w.collection, op: w.op, id: w.id });
+            else ear.change(w.collection);
+          };
+          mine.onclose = function () {
+            if (mine !== ws) return;
+            clearInterval(beat); beat = null; ws = null;
+            if (up) ear.state(false);
+            retry(up ? 'the line to Realtime closed' : 'Realtime did not take the channel');
+          };
+          mine.onerror = end;
+        }, function () { retry('the project did not answer'); });
+      }
+      if (!Socket) ask('this page has no WebSocket'); else open();
+      return function () {
+        off = true; clearTimeout(timer); clearInterval(beat); quiet();
+        var old = ws; ws = null;
+        try { if (old) old.close(); } catch (_) { /* not open */ }
+      };
+    }
+
     return {
+      listen: listen,
       keys: true,   // the key goes with every request, and the project names the circle from it
       token: true,   // and so does a token: the project checks it as worker.js does
       told: tix ? function () { return tix.get(); } : undefined,

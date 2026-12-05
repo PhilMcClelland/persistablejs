@@ -192,6 +192,7 @@
     if (Object.prototype.hasOwnProperty.call(opt, 'token') && typeof opt.token !== 'function') throw new Error('persistable: token is a function that returns a token from your server');
     if (opt.token != null && (opt.key || opt.space)) throw new Error('persistable: with a token, leave out key and space: the token says them');
     var kit = { root: root, space: space, storage: box, fetch: opt.fetch || root.fetch.bind(root), random: random, hex: hex, mark: mark, key: function () { return held ? held.key : null; } };
+    kit.poll = function (ear) { return asking(ear); };   // asking the store's pulse() every few seconds: for a store whose live line is down for good
     kit.token = opt.token != null ? tickets(opt, kit) : null;   // a token from the page's own site: asked for, renewed and rested here, for every store
     var store = build(opt, kit);
     if (opt.token != null && !store.token) throw new Error('persistable: this store takes no tokens');

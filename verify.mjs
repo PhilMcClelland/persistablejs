@@ -79,6 +79,26 @@ await step('a page on another site cannot use a space named after a site', async
   const r = await fetch(url.replace(/\/+$/, '') + '/v1/s/' + encodeURIComponent('https://mine.example') + '/things', { headers: { Origin: 'https://other.example' } }); if (r.status !== 403) throw new Error('expected 403, got ' + r.status); });
 await step('its creator can delete it, and the child goes with it', async () => { await things(ada).remove(made.id); const all = await things(ben).list(); if (all.length) throw new Error('still there: ' + JSON.stringify(all)); });
 await step('the limits hold: an open part over 8 KB is refused', async () => { const o = await things(ada).create({}); await refuses('an oversized open part', 413, () => things(ben).setOpen(o.id, { pad: 'x'.repeat(9000) })); await things(ada).remove(o.id); });
+await step('changes are pushed, not asked for: they arrive with asking slowed to once in ten minutes', async () => {
+  const slow = person({ poll: 600000, WebSocket: ctx.WebSocket }), heard = [];
+  const t = slow.collection('pushed'), mine = ada.collection('pushed'), until = async n => { for (let i = 0; i < 40 && heard.length < n; i++) await wait(250); };
+  const stop = t.subscribe({ onCreate: o => heard.push('create ' + o.id), onUpdate: o => heard.push('update ' + o.id), onDelete: id => heard.push('delete ' + id) });
+  await wait(lag); const o = await mine.create({ label: 'pushed' }); await until(1);
+  await mine.update(o.id, { label: 'pushed again' }); await until(2); await mine.remove(o.id); await until(3);
+  stop();
+  if (heard.join() !== ['create', 'update', 'delete'].map(w => w + ' ' + o.id).join()) throw new Error('heard ' + JSON.stringify(heard));
+});
+if (mock && !worker) await step('where Realtime cannot be had, the client asks instead, and says so once', async () => {
+  stand.realtime.on = false; const said = [], was = ctx.console; ctx.console = Object.assign(Object.create(was), { info: m => said.push(m) });
+  try {
+    const p = person({ poll: 250 }), heard = [], stop = p.collection('asked').subscribe({ onCreate: o => heard.push(o.id) });
+    await wait(lag); const o = await ada.collection('asked').create({ label: 'asked for' });
+    for (let i = 0; i < 40 && !heard.length; i++) await wait(250);
+    stop(); await ada.collection('asked').remove(o.id);
+    if (heard[0] !== o.id) throw new Error('not heard');
+    if (said.filter(m => /live changes are not available/.test(m)).length !== 1) throw new Error('said ' + JSON.stringify(said));
+  } finally { stand.realtime.on = true; ctx.console = was; }
+});
 // a circle of trust: a key in the address makes a separate space, where everyone who has the key may change anything
 const key = 'verify-key-' + Date.now().toString(36) + '-0123456789', cat = person({ key }), dan = person({ key });
 let shared;
