@@ -130,9 +130,9 @@ await step('a space takes 200 listeners and refuses the next; a place comes back
   want(await call('ada', 'POST', to(feed, '_watch'), {}), 405, 'POST to _watch'); want(await call('ada', 'GET', to(feed, '_watch')), 426, 'GET without a WebSocket');
   for (const s of all.slice(1).concat(next)) s.close();
 });
-await step('with the read key a listener hears the circle, and without the key hears nothing of it', async () => {
-  const key = 'a-key-for-the-circle-0123456789', read = createHash('sha256').update('persistable read key\n' + key).digest('hex').slice(0, 40);
-  const reader = await listen(ws + '?feed=2&r=' + read), outside = await listen(ws + '?feed=2');
+await step('with the key a listener hears the circle, and without the key hears nothing of it', async () => {
+  const key = 'a-key-for-the-circle-0123456789';
+  const reader = await listen(ws + '?feed=2&k=' + key), outside = await listen(ws + '?feed=2');
   if (reader.closed) throw new Error('refused: ' + reader.refused);
   want(await call('ada', 'POST', to(feed, 'secret') + '?k=' + key, { id: 's', data: { text: 'ours' } }), 201, 'create'); await settle();
   const got = said(reader); if (got.length !== 1 || got[0].object.data.text !== 'ours') throw new Error('the reader heard ' + JSON.stringify(got));

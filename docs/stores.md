@@ -31,7 +31,7 @@ The session store is left out of the table: it keeps one tab's objects in `sessi
 | Setup | One deploy | A project, a setting and one SQL file |
 | A person is | A secret the browser makes up | An anonymous sign-in |
 | Changes arrive | Pushed, at once, saying what changed | Asked for every few seconds, saying which collection |
-| Link keys and read keys | Yes | No (`key` and `read` are refused) |
+| Link keys | Yes | No (`key` is refused) |
 | Tokens from your own site | Yes | No (`token` is refused) |
 | The owner's way in | `ADMIN_SECRET` | The SQL editor |
 | Closing it to other websites | `ALLOW_ORIGINS` | Not available |
@@ -60,7 +60,7 @@ The store returns:
   // one of these two, or neither (then watch() does nothing):
   listen(ear),                // push: call ear.state(true|false) as the line comes and goes and ear.change(name, what) for each change; return a stop function
   pulse(),                    // -> Promise<{ [collection]: anything that differs when the collection has changed }>
-  // optional: key, readOnly, readKey(), link(), adopt(), fresh()
+  // optional: key, readOnly, link(), adopt(), fresh()
 }
 ```
 

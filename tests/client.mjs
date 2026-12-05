@@ -3,7 +3,7 @@
 // hears the store go and come back.
 //   node tests/client.mjs
 import fs from 'node:fs'; import vm from 'node:vm'; import path from 'node:path'; import { fileURLToPath } from 'node:url';
-import { webcrypto, createHash } from 'node:crypto';
+import { webcrypto } from 'node:crypto';
 import mock from './mock.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url)), source = fs.readFileSync(path.join(here, '..', 'persistable.js'), 'utf8');
 const PAGE = 'https://proto.example/page';
@@ -26,34 +26,10 @@ function page(hash = '', { held = false, origin = 'https://proto.example' } = {}
   return p;
 }
 const soon = () => new Promise(r => setTimeout(r, 5));
-const readKeyOf = k => createHash('sha256').update('persistable read key\n' + k).digest('hex').slice(0, 40);
 let failed = 0;
 const step = async (name, fn) => { try { await fn(); console.log('  ok   ' + name); } catch (e) { failed++; console.log('  FAIL ' + name + '\n       ' + e.message); } };
-const KEY = 'a-key-for-the-circle-0123456789', READ = readKeyOf(KEY), OTHER = 'another-circle-key-9876543210';
+const KEY = 'a-key-for-the-circle-0123456789', OTHER = 'another-circle-key-9876543210';
 
-await step('the client\'s own SHA-256 agrees with the platform\'s at every key length', async () => {
-  /* the label is 21 bytes, so keys of 16 to 200 characters cross every padding boundary of one to four blocks */
-  for (let n = 16; n <= 200; n++) {
-    const k = 'k' + String(n).padStart(3, '0') + '-Zq_'.repeat(50).slice(0, n - 4);
-    const got = await page().open({ key: k }, {}).readKey();
-    if (got !== readKeyOf(k)) throw new Error('mismatch at length ' + n);
-  }
-});
-await step('a page with a read key: once the browser holds the key, it leaves the address bar', async () => {
-  const kept = {}, p = page('#k=' + KEY), db = p.open({ key: 'link', read: READ }, kept);
-  if (db.key !== KEY || db.readOnly) throw new Error('the link was not followed');
-  if (p.bar.length !== 1 || p.bar[0] !== PAGE) throw new Error('address bar: ' + JSON.stringify(p.bar));
-  if (db.link() !== PAGE + '#k=' + KEY) throw new Error('link() lost the key');
-  const back = page().open({ key: 'link', read: READ }, kept); if (back.key !== KEY) throw new Error('the key was not remembered');
-});
-await step('the same page keeps the rest of the address: only the key goes', async () => {
-  const p = page('#/screen/2&k=' + KEY); p.open({ key: 'link', read: READ }, {});
-  if (p.bar[0] !== '#/screen/2') throw new Error('address bar: ' + JSON.stringify(p.bar));
-});
-await step('where nothing can be kept, the key stays in the address: it is all the visitor has', async () => {
-  const p = page('#k=' + KEY), db = p.open({ key: 'link', read: READ }, null);
-  if (db.key !== KEY || p.bar.length) throw new Error('address bar: ' + JSON.stringify(p.bar));
-});
 await step('a plain keyed page still makes the address bar the link to share', async () => {
   const p = page(), db = p.open({ key: 'link' }, {});
   if (p.bar.length !== 1 || p.bar[0] !== '#k=' + db.key) throw new Error('address bar: ' + JSON.stringify(p.bar));
@@ -65,12 +41,11 @@ await step('adopt() keeps a link\'s circle; without it the browser goes back to 
   if (!visit.adopt()) throw new Error('adopt() said no');
   if (page().open({ key: 'link' }, kept).key !== OTHER) throw new Error('adopt() did not keep the circle');
 });
-await step('fresh() starts a new circle and returns its link; a page with a read key has none to start', async () => {
+await step('fresh() starts a new circle and returns its link', async () => {
   const kept = {}, db = page().open({ key: 'link' }, kept), link = db.fresh();
   const made = /^https:\/\/proto\.example\/page#k=([0-9a-f]{48})$/.exec(link || '');
   if (!made || made[1] === db.key) throw new Error('link: ' + link);
   if (page().open({ key: 'link' }, kept).key !== made[1]) throw new Error('the new circle was not remembered');
-  if (page('#k=' + KEY).open({ key: 'link', read: READ }, {}).fresh() !== null) throw new Error('a read-key page started a circle');
 });
 await step('every watcher on a page shares one connection, which closes with the last of them', async () => {
   const p = page(), db = p.open({}, {}), heard = { a: [], b: [], all: [], state: [] };
@@ -105,11 +80,7 @@ await step('when the address comes to carry the key this browser now keeps, the 
   next.go('#k=' + again.key); if (next.reloads) throw new Error('reloaded for the key already in use');
   next.go('#/x&k=' + OTHER); if (next.reloads) throw new Error('someone else\'s link, clicked or pasted into this tab, moved the page to their circle');
 });
-await step('on a page with a read key only that page\'s key reloads it; a fixed key never does', async () => {
-  const p = page(), reader = p.open({ key: 'link', read: READ }, {});
-  p.go('#k=' + OTHER); if (p.reloads) throw new Error('a key from another circle reloaded a read-key page');
-  p.go('#k=' + KEY); if (!reader.readOnly || p.reloads !== 1) throw new Error('a reader given the page\'s key was not reloaded as a writer');
-  const w = page('#k=' + KEY); w.open({ key: 'link', read: READ }, {}); w.go(''); w.go('#k=' + KEY); if (w.reloads) throw new Error('a writer was reloaded for their own key');
+await step('a fixed key never follows a link', async () => {
   const f = page(); f.open({ key: KEY }, {}); f.go('#k=' + OTHER); if (f.reloads) throw new Error('a page with a fixed key followed a link');
 });
 await step('a refusal carries the store\'s status and its words; no answer carries neither', async () => {

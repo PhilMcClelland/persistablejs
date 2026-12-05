@@ -1,4 +1,4 @@
-/*! Persistable.js 0.2.0 store: the browser session · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
+/*! Persistable.js 0.3.0 store: the browser session · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
 /* Persistable.js with nothing behind it: the objects are kept in this tab (sessionStorage) and are gone when it closes.
    For starting a prototype before there is a backend, and for a demo that should send nothing anywhere. Load it after
    persistable.js:
@@ -16,7 +16,7 @@
   if (typeof Persistable !== 'function' || !Persistable.stores) throw new Error('persistable session: load persistable.js before this file');
   Persistable.stores.session = function (opt, kit) {
     var box = opt.storage, held = null, loose = false, ears = [], SLOT = 'persistable.session.' + kit.space;
-    if (opt.key || opt.read) throw new Error('persistable session: this store has no link keys or read keys');
+    if (opt.key) throw new Error('persistable session: this store has no link keys');
     if (!box) { try { box = root.sessionStorage; } catch (_) { box = null; } }
     /* everything in the space is one value: read whole, changed, written whole. Where nothing can be kept, it lasts for the page */
     /* What is kept can be changed by any script on the site, so its shape is checked each time it is read: anything else

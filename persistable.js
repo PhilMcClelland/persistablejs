@@ -1,4 +1,4 @@
-/*! Persistable.js 0.2.0 client · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
+/*! Persistable.js 0.3.0 client · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
 /* Persistable.js: a shared JSON object store for prototypes, behind one script tag.
    This is the browser client: one interface, whichever store the objects are kept in. The store it comes with is
    worker.js in the same repo (PhilMcClelland/persistablejs), deployed once to the host's own Cloudflare account, with
@@ -45,7 +45,7 @@
    Options: url (required by the Worker and by Supabase); store (which store: "worker" unless set); space (which set of data; defaults to the page's origin, so a prototype on a site of
    its own has its own with nothing to configure. Prototypes that share an origin, like two folders of one site or
    two projects on the same localhost port, share a space unless each passes its own. A page with no site, opened
-   from a file, uses "default"); key and read (see below). For running outside a browser, or in a test: fetch,
+   from a file, uses "default"); key (see below). For running outside a browser, or in a test: fetch,
    WebSocket (null for none) and storage (an object with getItem and setItem) stand in for the browser's own.
 
    A circle of trust. Without a key, anyone who finds the store can read and add, and only an object's creator can
@@ -65,17 +65,10 @@
                    password, since then only the people let in can read the page's source.
    db.key is the key in use (null without one).
 
-   Open to read, closed to write. Every key has a read key: a one-way hash of it, which lets its holder read and
-   listen and nothing else, and cannot be turned back into the key. Put the read key in a public page and send the
-   key, in the link, only to the people who should write:
-     read: '…'     the read key. With key: 'link', a visitor whose link carries the key writes as before; a visitor
-                   without one reads, and starts no circle of their own. With no key option at all, everyone reads.
-                   Once the browser holds the key it is taken out of the address bar, so the address a writer copies
-                   to show the page around does not carry it; db.link() gives the link that does.
    Vouched for by your own site. When the page is on a site that already knows who its visitors are, its server can
    say so, and the store then takes the site's word for which space a visitor is in and who they are:
      token: () => fetch('/api/token').then(r => r.text())    a function that gets a token from your server
-   The Worker only, and not with key, read or space: the token says all three. Your server signs the token with the
+   The Worker only, and not with key or space: the token says both. Your server signs the token with the
    secret it shares with the store (token.mjs in the persistablejs repo does it; docs/access.md has the whole of it).
    The client asks for a new one shortly before the old runs out. A space reached by token is its own: nobody reaches
    it without a token from your site, and inside it only an object's creator can change its `data` or delete it.
@@ -84,9 +77,8 @@
    follow the latest token. If the function fails (your server says this visitor is not let in), calls reject with
    that error, and one that has `status` keeps it; the server is then asked again less and less often, up to once a
    minute, so a visitor who signs in is noticed within that. While a token in hand is still good it goes on being used.
-   db.readOnly says which this visitor is. await db.readKey() gives the read key for the key in use (to copy into a
-   page); the same value comes from `node readkey.mjs -` in the persistablejs repo, which reads the key from
-   standard input. */
+   Read keys (the `read` option, a public page that only link holders can write on) were removed in 0.3.0; passing
+   `read` is refused on every store. A token that only reads (db.readOnly) is how a site lets some visitors look only. */
 (function (root) {
   'use strict';
   var hex = function (bytes) { return Array.prototype.map.call(bytes, function (b) { return ('0' + b.toString(16)).slice(-2); }).join(''); };
@@ -137,13 +129,16 @@
       ask();
       return function () { hearers = hearers.filter(function (h) { return h !== fn; }); if (!hearers.length) { clearTimeout(probe); probe = null; pause = 5000; } };
     }
+    /* Read keys were removed in 0.3.0. A page still passing one must hear so: ignored, its visitors would each start
+       an empty circle of their own (key: 'link'), or land in the open space anyone can write to. */
+    if (opt.read != null) throw new Error('persistable: read keys were removed in 0.3.0. Use key: \'link\' for a circle, or a token that only reads (docs/access.md)');
     var store = build(opt, { root: root, space: space, storage: box, fetch: opt.fetch || root.fetch.bind(root), random: random, hex: hex, mark: mark });
     /* the same for a token: a store that ignored it would put the visitor in the open space named after the page. And a
        token option that is there with nothing in it (a function that was never defined) is a mistake, not a choice. */
     if (Object.prototype.hasOwnProperty.call(opt, 'token') && typeof opt.token !== 'function') throw new Error('persistable: token is a function that returns a token from your server');
     if (opt.token != null && !store.token) throw new Error('persistable: this store takes no tokens');
     /* a key asked for and not kept would be a page that thinks its data is among friends when it is open to all */
-    if ((opt.key || opt.read) && !store.key && !store.readOnly) throw new Error('persistable: this store has no link keys or read keys');
+    if (opt.key && !store.key) throw new Error('persistable: this store has no link keys');
     /* The store's own patterns for a collection name and an id. They are checked here as well, before either becomes
        part of an address: "a/b" or ".." in an address would name some other address, not a wrong one. */
     var NAME = /^[a-z0-9][a-z0-9_-]{0,39}$/, ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/;
@@ -251,7 +246,7 @@
       };
     }
     var no = function (v) { return function () { return v; }; };
-    var db = { space: space, key: store.key || null, readOnly: !!store.readOnly, readKey: store.readKey || no(Promise.resolve(null)), link: store.link || no(null), adopt: store.adopt || no(false), fresh: store.fresh || no(null),
+    var db = { space: space, key: store.key || null, readOnly: !!store.readOnly, link: store.link || no(null), adopt: store.adopt || no(false), fresh: store.fresh || no(null),
       collection: collection, watch: watch, onStatus: onStatus, me: function () { return store.me(); } };
     /* A store that learns its space and what the visitor may do only when it first asks (one reached by token) says so
        with told(): ready() waits for that, and the two properties then say what was learned. Any other store is ready at once. */
@@ -266,57 +261,21 @@
   }
 
   /* The store that comes with this file: worker.js from the same repo, on the host's own Cloudflare account, reached
-     over HTTP and a WebSocket. Options: url (required), key and read. */
+     over HTTP and a WebSocket. Options: url (required) and key, or token. */
   function worker(opt, kit) {
     var space = kit.space, box = kit.storage, mark = kit.mark, Socket = opt.WebSocket === undefined ? root.WebSocket : opt.WebSocket;
     var url = String(opt.url || '').trim().replace(/\/+$/, '');
     if (!url) throw new Error('persistable: url is required');
     if (opt.token != null) {
       if (typeof opt.token !== 'function') throw new Error('persistable: token is a function that returns a token from your server');
-      if (opt.key || opt.read || opt.space) throw new Error('persistable: with a token, leave out key, read and space: the token says them');
+      if (opt.key || opt.space) throw new Error('persistable: with a token, leave out key and space: the token says them');
       return byToken(opt, kit, url, Socket);
     }
     var base = url + '/v1/s/' + encodeURIComponent(space) + '/', SLOT = 'persistable.' + url;
-    /* The read key that goes with a key: the first 20 bytes of SHA-256 over a fixed label and the key, in hex. worker.js
-       and readkey.mjs compute the same thing. SHA-256 is written out here because the browser's own is asynchronous and
-       unavailable on plain http pages, and which circle a visitor is in has to be known before anything else happens. */
-    function sha256(text) {
-      var i, H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
-      var K = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2];
-      var src = new TextEncoder().encode(text), len = src.length, total = ((len + 9 + 63) >> 6) << 6, msg = new Uint8Array(total), view = new DataView(msg.buffer);
-      msg.set(src); msg[len] = 0x80; view.setUint32(total - 8, Math.floor(len / 536870912)); view.setUint32(total - 4, (len << 3) >>> 0);
-      var w = new Int32Array(64), rot = function (x, r) { return (x >>> r) | (x << (32 - r)); };
-      for (var at = 0; at < total; at += 64) {
-        for (i = 0; i < 16; i++) w[i] = view.getInt32(at + i * 4);
-        for (i = 16; i < 64; i++) { var a = w[i - 15], b = w[i - 2]; w[i] = (w[i - 16] + (rot(a, 7) ^ rot(a, 18) ^ (a >>> 3)) + w[i - 7] + (rot(b, 17) ^ rot(b, 19) ^ (b >>> 10))) | 0; }
-        var s = H.slice();
-        for (i = 0; i < 64; i++) {
-          var t1 = (s[7] + (rot(s[4], 6) ^ rot(s[4], 11) ^ rot(s[4], 25)) + ((s[4] & s[5]) ^ (~s[4] & s[6])) + K[i] + w[i]) | 0;
-          var t2 = ((rot(s[0], 2) ^ rot(s[0], 13) ^ rot(s[0], 22)) + ((s[0] & s[1]) ^ (s[0] & s[2]) ^ (s[1] & s[2]))) | 0;
-          s = [(t1 + t2) | 0, s[0], s[1], s[2], (s[3] + t1) | 0, s[4], s[5], s[6]];
-        }
-        for (i = 0; i < 8; i++) H[i] = (H[i] + s[i]) | 0;
-      }
-      var out = new Uint8Array(32), ov = new DataView(out.buffer);
-      for (i = 0; i < 8; i++) ov.setInt32(i * 4, H[i]);
-      return out;
-    }
-    var readKeyOf = function (k) { return hex(sha256('persistable read key\n' + k).slice(0, 20)); };
 
     /* the circle's key: from the link if it has one, else the one this browser used last, else a new circle */
     var key = opt.key ? String(opt.key) : null;
-    var wanted = opt.read ? String(opt.read) : null;   // the page's read key, if it has one
-    /* on a page with a read key, a key counts only if it is that page's key: any other would put the visitor in someone
-       else's circle while the page still looked like this one */
-    var fits = function (k) { return /^[A-Za-z0-9_-]{16,200}$/.test(k) && (!wanted || readKeyOf(k) === wanted); };
+    var fits = function (k) { return /^[A-Za-z0-9_-]{16,200}$/.test(k); };
     var KSLOT = null, loc = root.location;
     var remember = function (k) { try { box.setItem(KSLOT, k); return box.getItem(KSLOT) === k; } catch (_) { return false; } };
     if (key === 'link') {
@@ -329,44 +288,31 @@
          quietly replace the circle this browser already had, or its own notes would be out of reach from then on.
          db.adopt() is how a page says "this one from now on". */
       key = linked || kept;
-      if (!key && !wanted) key = random(24);   // a page with a read key does not start a circle for a visitor who has no link: they read
-      var held = !!key && (kept === key || (!kept && remember(key)));
-      if (key && !wanted && loc && !hash) {
+      if (!key) key = random(24);
+      if (!kept) remember(key);
+      if (loc && !hash) {
         /* make the address bar the link to share, unless the page uses the # for something of its own */
         try { root.history.replaceState(root.history.state, '', '#k=' + key); } catch (_) { /* not allowed here */ }
-      } else if (linked && wanted && held && loc) {
-        /* On a page with a read key the address bar is what people copy to show the page around, so once the browser
-           holds the key, take it out of the address. Where nothing can be kept, it stays: it is all this visitor has. */
-        var rest = hash.replace(IN_LINK, '$1').replace(/[&?\/]$/, '').replace(/^#&/, '#');
-        try { root.history.replaceState(root.history.state, '', rest.length > 1 ? rest : String(loc.href).split('#')[0]); } catch (_) { /* not allowed here */ }
       }
       /* The link was read once, above, and everything made since belongs to that circle. So when the address under the
          page comes to carry the key this browser now keeps (`location.href = db.fresh()`, or after db.adopt() elsewhere),
          load the page again and let it start in that one. Only that key: a link to someone else's circle, clicked or
-         pasted into this tab, must not throw away what is on the page and move it there. Open such a link in a new tab.
-         (On a page with a read key the only key that counts is the page's own, so there it is followed: a reader
-         handed the link becomes a writer.) */
+         pasted into this tab, must not throw away what is on the page and move it there. Open such a link in a new tab. */
       if (loc && typeof root.addEventListener === 'function') root.addEventListener('hashchange', function () {
         var now = IN_LINK.exec(String(loc.hash || '')), mine = null;
         try { mine = box.getItem(KSLOT); } catch (_) { mine = null; }
-        if (now && now[2] !== key && fits(now[2]) && (wanted || now[2] === mine)) { try { loc.reload(); } catch (_) { /* not allowed here */ } }
+        if (now && now[2] !== key && fits(now[2]) && now[2] === mine) { try { loc.reload(); } catch (_) { /* not allowed here */ } }
       });
-    } else if (key !== null && wanted && !fits(key)) throw new Error('persistable: this key does not go with this read key');
+    }
     if (key !== null && !/^[A-Za-z0-9_-]{16,200}$/.test(key)) throw new Error('persistable: a key is 16 to 200 letters, digits, - and _');
-    /* without the key, a read key (if the page has one) is what this visitor holds */
-    var read = !key && opt.read ? String(opt.read) : null;
-    if (read !== null && !/^[A-Za-z0-9_-]{16,200}$/.test(read)) throw new Error('persistable: a read key is 16 to 200 letters, digits, - and _');
-    var query = function (more) { var q = [].concat(key ? ['k=' + key] : read ? ['r=' + read] : [], more || []); return q.length ? '?' + q.join('&') : ''; };
-    /* the read key for the key in use (the page's own, for a reader), as a promise */
-    function readKey() { return Promise.resolve(read || (key ? readKeyOf(key) : null)); }
+    var query = function (more) { var q = [].concat(key ? ['k=' + key] : [], more || []); return q.length ? '?' + q.join('&') : ''; };
     var linkFor = function (k) { return loc ? String(loc.href).split('#')[0] + '#k=' + k : null; };
     function link() { return key ? linkFor(key) : null; }
     /* Changing circles, with key: 'link'. adopt() remembers the key in use in place of whichever was remembered, so this
        browser comes back to this circle. fresh() makes a new key, remembers it and returns its link; go to that link
-       (the page reloads itself, see above) to be in the new, empty circle. Not on a page with a read key, whose circle
-       is fixed by the page. */
+       (the page reloads itself, see above) to be in the new, empty circle. */
     function adopt() { return !!(KSLOT && key) && remember(key); }
-    function fresh() { if (!KSLOT || wanted || !loc) return null; var k = random(24); return remember(k) ? linkFor(k) : null; }
+    function fresh() { if (!KSLOT || !loc) return null; var k = random(24); return remember(k) ? linkFor(k) : null; }
 
     /* this browser's secret: made up here, kept here; the store only keeps a fingerprint of it */
     var secret = null;
@@ -428,7 +374,7 @@
     }
     var at = function (name, id) { return name + '/' + id; };
     return {
-      key: key, readOnly: read !== null, readKey: readKey, link: link, adopt: adopt, fresh: fresh,
+      key: key, link: link, adopt: adopt, fresh: fresh,
       me: function () { return call('GET', '_me', undefined, 'whoami'); },
       list: function (name) { return call('GET', name, undefined, 'list'); },
       /* null for the store's own "no such object", not for any 404 on the way */
@@ -590,6 +536,6 @@
   }
 
   make.stores = { worker: worker };
-  make.version = '0.2.0';   // the same as in the first line of this file, for a page (or a person) to ask which copy this is
+  make.version = '0.3.0';   // the same as in the first line of this file, for a page (or a person) to ask which copy this is
   root.Persistable = make;
 })(typeof window !== 'undefined' ? window : globalThis);

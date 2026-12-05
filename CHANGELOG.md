@@ -2,6 +2,14 @@
 
 Every file says its version in its first line, and a page can ask the client with `Persistable.version`. A deployed store runs whatever `worker.js` it was deployed with. After pulling a change to `worker.js`, deploy again; copy `persistable.js` again when it changes.
 
+## 0.3.0
+
+Read keys are gone. A page that passed `read`, or an address that carries `?r=`, is now refused with a message saying so, not ignored: ignored, a page that relied on one would quietly put its visitors in the open space anyone can write to. Nothing else changes for what worked in 0.2.0; keyed circles (`key: 'link'`, a fixed key) are named exactly as before, so existing ones keep their data. Deploy `worker.js` again and copy `persistable.js` again.
+
+- Removed: the client's `read` option and `db.readKey()`, the store's `?r=<read key>`, and `readkey.mjs`. `db.readOnly` stays: it is what a token that only reads (`read: true`) says.
+- `tests/circle.mjs` (in place of `tests/readkey.mjs`) fixes how a circle is named, a hash of its key, so every store can be checked against the same rule.
+- `AGENTS.md`, "Working on this repo itself": the store must not matter to the page, and what that asks of every store.
+
 ## 0.2.0
 
 One thing changes for what worked in 0.1.0: `token` in an address's query is now the store's own word, so a request that happened to carry `?token=…` is refused where it used to be ignored. The client never sent one. To use tokens, deploy `worker.js` again and copy `persistable.js` again. The Supabase files changed only in their version line; `stores/supabase.sql` need not be run again.

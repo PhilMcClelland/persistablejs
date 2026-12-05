@@ -1,4 +1,4 @@
-/*! Persistable.js 0.2.0 store · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
+/*! Persistable.js 0.3.0 store · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
 /* Persistable.js: a small JSON object store for prototypes, in one file, for a Cloudflare Worker.
    Deploy it once to your own account (see SETUP.md) and any number of prototypes can keep shared data in it
    with a script tag and no API keys. There is nothing to keep running: the Worker sleeps when nobody is using it.
@@ -22,9 +22,8 @@
    space everyone is trusted: anyone may change `data` or delete, whoever created the object. `owner` is still
    recorded, so an app can go on showing who wrote what.
 
-   Open to read, closed to write. Every key has a read key, a one-way hash of it. ?r=<read key> reaches the same
-   space as ?k=<key> and may only GET and listen; anything else is refused. A keyed space is named after its read
-   key, so the store still keeps no list, and the read key cannot be turned back into the key.
+   Read keys (?r=, read-only access to a keyed space) were removed in 0.3.0. An address carrying r= is refused, not
+   ignored: ignored, a page still using one would land in the open space anyone can write to.
 
    Vouched for by the page's own site. Set TOKEN_SECRET (`npx wrangler@4 secret put TOKEN_SECRET`, 32 characters or
    more, random) and give the same value to the server of a site that already knows who its visitors are. That server
@@ -44,7 +43,7 @@
    The owner. Set ADMIN_SECRET (`npx wrangler@4 secret put ADMIN_SECRET`, 24 characters or more) and send it as the
    Bearer token: that caller may read, change and delete anything in the space an address reaches, list its
    collections, clear one, or remove the space whole. It is how abuse is taken down. A keyed space is still reached
-   only with its key or read key in the address, and the store keeps no list of spaces, so the owner has to know which
+   only with its key in the address, and the store keeps no list of spaces, so the owner has to know which
    space is meant. Without ADMIN_SECRET set, nobody has this.
 
    Limits. An object's data is at most 100 KB as stored and its open part 8 KB; each nests at most 32 deep, counting
@@ -105,9 +104,10 @@ const MAX_TOKEN_LIFE = 3600, CLOCK_SLACK = 60, MAX_TOKEN = 2000, MAX_PERSON = 20
 /* headers the Worker writes for the space to read. Whatever a caller sent under these names is thrown away first. */
 const OURS = ['X-Persistable-Admin', 'X-Persistable-Person', 'X-Persistable-Read', 'X-Persistable-Until'];
 
-/* the read key that goes with a key: the first 20 bytes of SHA-256 over a fixed label and the key, in hex.
-   persistable.js computes the same thing, so a page can be given the read key and never the key. */
-async function readKeyOf(key) {
+/* A circle's name: the first 20 bytes of SHA-256 over a fixed label and its key, in hex. Every store names a circle
+   this way (persistable.js has the same, for stores whose backend cannot hash). Never change the label: existing
+   circles are found by it. It says "read key" because read keys, removed in 0.3.0, were this hash. */
+async function circleOf(key) {
   return hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('persistable read key\n' + key))).slice(0, 40);
 }
 /* base64url to bytes; null for anything that is not base64url */
@@ -208,10 +208,10 @@ export default {
     const space = parts[2];
     if (parts[0] !== 'v1' || parts[1] !== 's' || !space || space.length > MAX_SPACE_NAME || /[\u0000-\u001f]/.test(space) || parts.length > 5) return no(404, 'no such address');
     if (parts.length === 3 && request.method !== 'DELETE') return wrong();
-    const k = url.searchParams.get('k'), r = url.searchParams.get('r'), t = url.searchParams.get('token');
-    if ((k !== null && !KEY.test(k)) || (r !== null && !KEY.test(r))) return no(400, 'a key is 16 to 200 letters, digits, - and _');
-    if (k !== null && r !== null) return no(400, 'send the key or the read key, not both');
-    if (t !== null && (k !== null || r !== null)) return no(400, 'send a token or a key, not both');
+    const k = url.searchParams.get('k'), t = url.searchParams.get('token');
+    if (url.searchParams.has('r')) return no(400, 'read keys were removed in Persistable.js 0.3.0');
+    if (k !== null && !KEY.test(k)) return no(400, 'a key is 16 to 200 letters, digits, - and _');
+    if (t !== null && k !== null) return no(400, 'send a token or a key, not both');
     if (url.searchParams.getAll('token').length > 1) return no(400, 'send one token');
     /* when a browser says which page is asking (it does on every write, and on reads from another site), it cannot lie about it: keep other sites out of a space named
        after a site, and out of the store altogether when ALLOW_ORIGINS is set */
@@ -221,15 +221,14 @@ export default {
       if (allowed.length && !allowed.includes(origin)) return no(403, 'this page may not use this store');
       if (/^https?:\/\//.test(space) && space !== origin) return no(403, 'this space belongs to another site');
     }
-    /* A keyed space is named after its READ key, which is a one-way hash of the key (a line break cannot occur in a
-       space name, so the two never collide). So the key finds the space by being hashed, the read key finds it as it
-       is, and the read key cannot be turned back into the key. No list of keys is kept anywhere. */
-    let circle = k !== null ? await readKeyOf(k) : r;
+    /* A keyed space is named after a one-way hash of its key (a line break cannot occur in a space name, so the two
+       never collide), so the name cannot be turned back into the key. No list of keys is kept anywhere. */
+    let circle = k !== null ? await circleOf(k) : null;
     /* the space is told who this is, in headers no caller can set for themselves */
     const headers = new Headers(request.headers); for (const h of OURS) headers.delete(h);
     let owner = await isAdmin(request, env);
     if (t !== null) {
-      /* A space reached by token is named with a word no key or read key can be (they are 16 characters or more), so
+      /* A space reached by token is named with a word no circle's name can be (those are 40 characters), so
          it is its own space, and nothing but a token of the site's reaches it. */
       const told = await readToken(t, env, space);
       if (told.status) return no(told.status, told.message);
@@ -324,9 +323,9 @@ export class Space {
     const admin = request.headers.get('X-Persistable-Admin') === '1';   // the owner (ADMIN_SECRET): may read, change and delete anything
     const trusted = admin || url.searchParams.has('k');   // a keyed space: everyone who got this far was given the key
     const byToken = request.headers.has('X-Persistable-Until');
-    const reading = !admin && (url.searchParams.has('r') || request.headers.get('X-Persistable-Read') === '1');   // came with the read key, or a token that only reads: may look and listen, nothing else
+    const reading = !admin && request.headers.get('X-Persistable-Read') === '1';   // a token that only reads: may look and listen, nothing else
     const wide = url.searchParams.getAll('all').join() === '1';   // a delete of more than one object has to say it means it
-    if (reading && method !== 'GET') return no(403, byToken ? 'this token only reads' : 'the read key only reads');
+    if (reading && method !== 'GET') return no(403, 'this token only reads');
     if (collection === undefined) {   // the owner removes the space whole; its listeners reconnect and read again
       if (method !== 'DELETE') return wrong();
       if (!admin) return no(403, 'only the owner can remove a space');

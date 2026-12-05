@@ -12,7 +12,7 @@ curl -X DELETE "$S/v1/s/$SPACE?all=1" -H "Authorization: Bearer $ADMIN_SECRET"  
 
 The last two take everything under them, so they have to say so: without `?all=1` the store answers 400 and deletes nothing. An address with an empty part or a slash on the end (`…/votes/` with `$ID` empty) is refused too, so a variable that was never set cannot turn "one object" into "all of them".
 
-The owner reaches a keyed space the way anyone does, with `?k=<key>` or `?r=<read key>` on the address; the read key is enough, and it is in the page. The store keeps no list of spaces, so there is nothing to browse: you act on the spaces you know (a prototype's origin, or the `space` it sets).
+The owner reaches a keyed space the way anyone does, with `?k=<key>` on the address, so they need its link. The store keeps no list of spaces, so there is nothing to browse: you act on the spaces you know (a prototype's origin, or the `space` it sets).
 
 A space reached by token ([access.md](access.md), "A token from your own site") is reached only by token, the owner included: `ADMIN_SECRET` without one arrives at the open space of the same name. Make the owner's token with `newtoken.mjs`, which reads `TOKEN_SECRET` from the environment, and put it on the address. It is good for ten minutes and for that one space:
 

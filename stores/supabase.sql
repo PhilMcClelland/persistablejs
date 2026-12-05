@@ -1,4 +1,4 @@
--- Persistable.js 0.2.0 on Supabase: one table of objects, two small ones of running totals, and the functions that are the
+-- Persistable.js 0.3.0 on Supabase: one table of objects, two small ones of running totals, and the functions that are the
 -- only way to them.
 -- Run once in the project (SQL editor, `supabase db push`, or an agent with database access). Safe to run again.
 --
@@ -33,7 +33,7 @@
 --     `vacuum full public.persistable_objects;` gives the disk back.
 -- All of these numbers are in the functions below. The running totals are kept by triggers, in persistable_total; to
 -- empty a space use `delete`, and if a total is ever in doubt, running this file again counts afresh.
--- Not here: link keys and read keys, live push (the client asks persistable_pulse every few seconds), and an owner's
+-- Not here: link keys, live push (the client asks persistable_pulse every few seconds), and an owner's
 -- secret. The owner is whoever can open the SQL editor:
 --   delete from public.persistable_objects where space = '…';                       -- a whole space
 --   delete from public.persistable_objects where space = '…' and collection = '…';  -- one collection

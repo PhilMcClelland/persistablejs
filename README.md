@@ -15,8 +15,8 @@ Your prototype talks to one small client. Where the data is kept is one option, 
 Start with no backend at all. This keeps the data in the browser tab:
 
 ```html
-<script src="https://cdn.jsdelivr.net/gh/PhilMcClelland/persistablejs@v0.2.0/persistable.js"></script>
-<script src="https://cdn.jsdelivr.net/gh/PhilMcClelland/persistablejs@v0.2.0/stores/session.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/PhilMcClelland/persistablejs@v0.3.0/persistable.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/PhilMcClelland/persistablejs@v0.3.0/stores/session.js"></script>
 <script type="module">
   const db = Persistable({ store: 'session' });
   const votes = db.collection('votes');
@@ -69,7 +69,7 @@ It is right for prototypes and wrong for anything private. A key keeps strangers
 ## Docs
 
 - [Stores](docs/stores.md): what every store does, where they differ, and how to write one.
-- [Who can get in](docs/access.md): no key, a key in the link, a key in the page, read keys, a token from your own site.
+- [Who can get in](docs/access.md): no key, a key in the link, a key in the page, a token from your own site.
 - [Removing data and handling abuse](docs/admin.md): `ADMIN_SECRET`, limits, and what is not limited.
 - [Patterns](docs/patterns.md): replies as child objects, hiding, store status, errors, spaces.
 - [From a script or an agent](docs/http.md): the HTTP calls.

@@ -35,7 +35,7 @@ await step('a store can be a function, and the client checks names and ids befor
   const made = await things.create({ label: 'one' }); eq((await things.get(made.id)).data, { label: 'one' }, 'get');
   let why = null; try { await things.get('../x'); } catch (e) { why = e.message; } if (!/an id is up to 80/.test(why || '')) throw new Error('a bad id reached the store: ' + why);
   why = null; try { db.collection('Bad Name'); } catch (e) { why = e.message; } if (!/collection name/.test(why || '')) throw new Error('a bad name was taken: ' + why);
-  eq([db.key, db.readOnly, db.link(), db.adopt(), db.fresh(), await db.readKey()], [null, false, null, false, null, null], 'a store with no keys');
+  eq([db.key, db.readOnly, db.link(), db.adopt(), db.fresh(), 'readKey' in db], [null, false, null, false, null, false], 'a store with no keys');
 });
 await step('a store with a pulse: watchers hear which collection changed, subscribers are told to read again, and only then', async () => {
   const m = memory(), db = Persistable({ store: (o, k) => m.make(o, k), space: 'here', poll: 250 }), things = db.collection('things'), other = db.collection('other');
@@ -140,7 +140,8 @@ await step('the Supabase store does not take a wrong answer for an empty collect
   eq(await withList('{"rows":[{"id":"a"}],"next":"more"}'), 'refused: the project did not answer with a ', 'a next that is not a place to go on from');
 });
 await step('a key is refused by a store that has none, and create keeps the data it was given', async () => {
-  for (const more of [{ key: 'link' }, { read: 'a-read-key-0123456789' }]) { let why = null; try { Persistable(Object.assign({ store: 'session', space: 'k' }, more)); } catch (e) { why = e.message; } if (!/no link keys/.test(why || '')) throw new Error('accepted: ' + JSON.stringify(more)); }
+  for (const more of [{ key: 'link' }]) { let why = null; try { Persistable(Object.assign({ store: 'session', space: 'k' }, more)); } catch (e) { why = e.message; } if (!/no link keys/.test(why || '')) throw new Error('accepted: ' + JSON.stringify(more)); }
+  for (const store of ['session', () => ({ me: async () => ({ id: 'x' }) })]) { let why = null; try { Persistable({ store, space: 'k', read: 'a-read-key-0123456789' }); } catch (e) { why = e.message; } if (!/read keys were removed/.test(why || '')) throw new Error(String(store).slice(0, 20) + ' took a read key: ' + why); }
   let why = null; try { Persistable({ store: () => ({ me: async () => ({ id: 'x' }) }), key: 'link', space: 'k' }); } catch (e) { why = e.message; } if (!/no link keys/.test(why || '')) throw new Error('a store of the page\'s own took a key it does not keep');
   const m = memory(), things = Persistable({ store: (o, k) => m.make(o, k), space: 'here' }).collection('things');
   eq((await things.create({ mine: 1 }, { data: { theirs: 1 } })).data, { mine: 1 }, 'data');

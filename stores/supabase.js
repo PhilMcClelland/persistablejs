@@ -1,4 +1,4 @@
-/*! Persistable.js 0.2.0 store: Supabase · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
+/*! Persistable.js 0.3.0 store: Supabase · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
 /* Persistable.js, kept in a Supabase project in place of a Cloudflare Worker. Load it after persistable.js:
 
      <script src="persistable.js"></script>
@@ -14,8 +14,8 @@
    How it differs from the Worker. People are signed in anonymously (no account, no redirect), and the session is kept
    in localStorage under "persistable.supabase.<url>". There is no live connection: the client asks every few seconds
    which collections changed, so watch() hears a collection's name without what changed in it, and subscribe() calls
-   onResync. There are no link keys or read keys: passing `key` or `read` is refused, so a page cannot think it is
-   private when it is not. Values are kept as the text that was sent, so a number too big for a page (1e400) reads
+   onResync. There are no link keys yet: passing `key` is refused, so a page cannot think it is private when it is
+   not. Values are kept as the text that was sent, so a number too big for a page (1e400) reads
    back as Infinity, where the Worker would have stored null. Talks to the project over plain HTTPS; no SDK. */
 (function (root) {
   'use strict';
@@ -27,7 +27,7 @@
     var url = String(opt.url || '').trim().replace(/^(https?:\/\/[^\/?#]+).*$/i, '$1'), apiKey = opt.apiKey;
     var space = kit.space, box = kit.storage, mark = kit.mark, SLOT = 'persistable.supabase.' + url;
     if (!url || !apiKey) throw new Error('persistable supabase: url and apiKey are required');
-    if (opt.key || opt.read) throw new Error('persistable supabase: this store has no link keys or read keys');
+    if (opt.key) throw new Error('persistable supabase: this store has no link keys');
     /* the session token rides on every request, so over plain http anyone on the way could read it and act as this person.
        A project on this machine (the Supabase CLI serves one over http) is the exception */
     if (!/^https:\/\//i.test(url) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(url)) throw new Error('persistable supabase: the project URL must start with https://');

@@ -65,7 +65,7 @@ export const env = {
   }
 };
 export default function mockFetch(url, init = {}) { return worker.fetch(new Request(url, init), env); }
-/* the storage keys a space holds (its name, plus a line break and the read key for a keyed one) */
+/* the storage keys a space holds (its name, plus a line break and the circle's name for a keyed one) */
 export const stored = name => (spaces.has(name) ? spaces.get(name).store.keys() : []);
 /* A WebSocket as a page has one, connected to the mock: pass it to the client as its `WebSocket`. `refused` is the
    status the store answered with when it would not open one. */

@@ -122,7 +122,6 @@ The list is exact, and it applies to your own pages too. Once it is set, a proto
 
 - Anyone with the prototype's link can read its data and add to it. There are no accounts. It is right for prototypes and wrong for anything private.
 - Without a key, anyone who finds the store's address can do the same, and only whoever created an object can change its `data` or delete it; anyone can change its `open` part. The store enforces this. "Whoever" means that browser: clearing site data makes someone a new person.
-- With a key and its read key in the page (`key: 'link', read: '…'`), anyone who opens the page can read; only people who were sent the link can write. The store enforces it.
 - With a key (`key: 'link'`), only people who were sent the link reach the data, and any of them can change or delete anything. A new circle (`db.fresh()`) is a new, empty space; nobody can be removed from an old one.
 - A space named after a site can only be used from that site's pages. To allow only chosen sites at all, set `ALLOW_ORIGINS` in `wrangler.jsonc` and deploy again. Neither stops someone with a command line; they stop other websites.
 - The data lives in their Cloudflare account (Workers, then `persistable`, then its Durable Objects). With `ADMIN_SECRET` (in `.env.admin`) they can delete any object, clear a collection or remove a space; deleting the Worker deletes everything.

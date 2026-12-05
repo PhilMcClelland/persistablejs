@@ -52,8 +52,8 @@ await step('a Bearer secret sent along does not change who the person is', async
   const me = await (await mock(at('_me', t), { headers: { Authorization: BROWSER } })).json();
   if (me.id !== (await ada.me()).id) throw new Error('a different person');
 });
-await step('the space is its own: the same name with no token, a key or a read key is empty, and stores apart', async () => {
-  for (const q of ['', '?k=' + A_KEY, '?r=' + A_KEY]) { const r = await mock(S + '/v1/s/' + encodeURIComponent(SPACE) + '/notes' + q), all = await r.json(); if (r.status !== 200 || all.length) throw new Error(q.slice(0, 2) + ' reached it: ' + JSON.stringify(all)); }
+await step('the space is its own: the same name with no token or with a key is empty, and stores apart', async () => {
+  for (const q of ['', '?k=' + A_KEY]) { const r = await mock(S + '/v1/s/' + encodeURIComponent(SPACE) + '/notes' + q), all = await r.json(); if (r.status !== 200 || all.length) throw new Error(q.slice(0, 2) + ' reached it: ' + JSON.stringify(all)); }
   if (!stored(SPACE + '\ntoken').some(k => k.startsWith('o:notes:'))) throw new Error('the notes are not where they should be');
   if (stored(SPACE).length) throw new Error('the open space of the same name holds something');
 });

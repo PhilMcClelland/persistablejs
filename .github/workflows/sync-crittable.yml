@@ -19,7 +19,7 @@ jobs:
         with:
           node-version: 22
       - name: Only send copies that pass the store's own checks
-        run: PERSISTABLE_VERIFY_MOCK=1 node verify.mjs https://mock.invalid && PERSISTABLE_VERIFY_MOCK=1 node verify.mjs --store supabase https://mock.supabase.co mock-key && node tests/stores.mjs && node tests/limits.mjs && node tests/rules.mjs && node tests/readkey.mjs && node tests/client.mjs
+        run: PERSISTABLE_VERIFY_MOCK=1 node verify.mjs https://mock.invalid && PERSISTABLE_VERIFY_MOCK=1 node verify.mjs --store supabase https://mock.supabase.co mock-key && node tests/stores.mjs && node tests/limits.mjs && node tests/rules.mjs && node tests/circle.mjs && node tests/client.mjs
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: PhilMcClelland/crittablejs
