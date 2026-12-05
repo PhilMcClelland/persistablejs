@@ -95,6 +95,54 @@
     root.crypto.getRandomValues(bytes);
     return hex(bytes);
   };
+  /* A circle (key: 'link', or a fixed key), the same for every store that takes keys: the client works out which key
+     this visitor holds and the store only sends it. With key: 'link' the prototype's link carries a random key after
+     the #. A visitor whose link has one joins that circle, and the browser remembers it; one with none starts a circle
+     of their own, and the address bar becomes the link to share. The first key a browser holds is the one it comes
+     back to; another link is followed for that visit only, until the page calls adopt(). fresh() makes a new circle and
+     returns its link. `slot` names where this browser keeps its key (unchanged since 0.1.0, so circles are not lost). */
+  function circle(opt, box, slot) {
+    var key = String(opt.key), loc = root.location, KSLOT = null;
+    var fits = function (k) { return /^[A-Za-z0-9_-]{16,200}$/.test(k); };
+    var remember = function (k) { try { box.setItem(KSLOT, k); return box.getItem(KSLOT) === k; } catch (_) { return false; } };
+    if (key === 'link') {
+      KSLOT = slot;
+      var hash = (loc && loc.hash) || '', IN_LINK = /(^#|[&?\/])k=([A-Za-z0-9_-]{16,200})(?=$|[&\/])/;
+      var inLink = IN_LINK.exec(hash), linked = inLink && fits(inLink[2]) ? inLink[2] : null, kept = null;
+      try { kept = box.getItem(KSLOT); } catch (_) { kept = null; }
+      if (kept && !fits(kept)) kept = null;
+      /* A link's key is used for this visit. It is remembered only when nothing else is: someone else's link must not
+         quietly replace the circle this browser already had, or its own notes would be out of reach from then on.
+         adopt() is how a page says "this one from now on". */
+      key = linked || kept;
+      if (!key) key = random(24);
+      if (!kept) remember(key);
+      if (loc && !hash) {
+        /* make the address bar the link to share, unless the page uses the # for something of its own */
+        try { root.history.replaceState(root.history.state, '', '#k=' + key); } catch (_) { /* not allowed here */ }
+      }
+      /* The link was read once, above, and everything made since belongs to that circle. So when the address under the
+         page comes to carry the key this browser now keeps (`location.href = db.fresh()`, or after db.adopt() elsewhere),
+         load the page again and let it start in that one. Only that key: a link to someone else's circle, clicked or
+         pasted into this tab, must not throw away what is on the page and move it there. Open such a link in a new tab. */
+      if (loc && typeof root.addEventListener === 'function') root.addEventListener('hashchange', function () {
+        var now = IN_LINK.exec(String(loc.hash || '')), mine = null;
+        try { mine = box.getItem(KSLOT); } catch (_) { mine = null; }
+        if (now && now[2] !== key && fits(now[2]) && now[2] === mine) { try { loc.reload(); } catch (_) { /* not allowed here */ } }
+      });
+    }
+    if (!fits(key)) throw new Error('persistable: a key is 16 to 200 letters, digits, - and _');
+    var linkFor = function (k) { return loc ? String(loc.href).split('#')[0] + '#k=' + k : null; };
+    return {
+      key: key,
+      link: function () { return linkFor(key); },
+      /* adopt() remembers the key in use in place of whichever was remembered, so this browser comes back to this circle.
+         fresh() makes a new key, remembers it and returns its link; go to that link (the page reloads itself, see above)
+         to be in the new, empty circle. Both only with key: 'link'. */
+      adopt: function () { return !!KSLOT && remember(key); },
+      fresh: function () { if (!KSLOT || !loc) return null; var k = random(24); return remember(k) ? linkFor(k) : null; }
+    };
+  }
   /* What every store shares: the names, the checks made before a store is asked, who hears what, and whether the store
      is answering. The store itself (where the objects are kept, and how it is reached) is `opt.store`: the name of one
      that is loaded ("worker", the default, is in this file) or a function that makes one. docs/stores.md has the contract. */
@@ -138,13 +186,17 @@
     /* Read keys were removed in 0.3.0. A page still passing one must hear so: ignored, its visitors would each start
        an empty circle of their own (key: 'link'), or land in the open space anyone can write to. */
     if (opt.read != null) throw new Error('persistable: read keys were removed in 0.3.0. Use key: \'link\' for a circle, or a token that only reads (docs/access.md)');
-    var store = build(opt, { root: root, space: space, storage: box, fetch: opt.fetch || root.fetch.bind(root), random: random, hex: hex, mark: mark });
+    var held = null;   // the circle, once worked out below
+    var store = build(opt, { root: root, space: space, storage: box, fetch: opt.fetch || root.fetch.bind(root), random: random, hex: hex, mark: mark, key: function () { return held ? held.key : null; } });
     /* the same for a token: a store that ignored it would put the visitor in the open space named after the page. And a
        token option that is there with nothing in it (a function that was never defined) is a mistake, not a choice. */
     if (Object.prototype.hasOwnProperty.call(opt, 'token') && typeof opt.token !== 'function') throw new Error('persistable: token is a function that returns a token from your server');
     if (opt.token != null && !store.token) throw new Error('persistable: this store takes no tokens');
     /* a key asked for and not kept would be a page that thinks its data is among friends when it is open to all */
-    if (opt.key && !store.key) throw new Error('persistable: this store has no link keys');
+    if (opt.key && !store.keys) throw new Error('persistable: this store has no link keys');
+    if (opt.key && opt.token != null) throw new Error('persistable: with a token, leave out key and space: the token says them');
+    /* only now, with a store that takes keys: a page refused above must not have had its address bar changed */
+    if (opt.key) held = circle(opt, box, 'persistable.key.' + String(opt.url || '').trim().replace(/\/+$/, '') + '|' + space);
     /* The store's own patterns for a collection name and an id. They are checked here as well, before either becomes
        part of an address: "a/b" or ".." in an address would name some other address, not a wrong one. */
     var NAME = /^[a-z0-9][a-z0-9_-]{0,39}$/, ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/;
@@ -279,7 +331,7 @@
       };
     }
     var no = function (v) { return function () { return v; }; };
-    var db = { space: space, key: store.key || null, readOnly: !!store.readOnly, link: store.link || no(null), adopt: store.adopt || no(false), fresh: store.fresh || no(null),
+    var db = { space: space, key: held ? held.key : null, readOnly: !!store.readOnly, link: held ? held.link : no(null), adopt: held ? held.adopt : no(false), fresh: held ? held.fresh : no(null),
       collection: collection, watch: watch, onStatus: onStatus, me: function () { return store.me(); } };
     /* A store that learns its space and what the visitor may do only when it first asks (one reached by token) says so
        with told(): ready() waits for that, and the two properties then say what was learned. Any other store is ready at once. */
@@ -306,46 +358,8 @@
     }
     var base = url + '/v1/s/' + encodeURIComponent(space) + '/', SLOT = 'persistable.' + url;
 
-    /* the circle's key: from the link if it has one, else the one this browser used last, else a new circle */
-    var key = opt.key ? String(opt.key) : null;
-    var fits = function (k) { return /^[A-Za-z0-9_-]{16,200}$/.test(k); };
-    var KSLOT = null, loc = root.location;
-    var remember = function (k) { try { box.setItem(KSLOT, k); return box.getItem(KSLOT) === k; } catch (_) { return false; } };
-    if (key === 'link') {
-      KSLOT = 'persistable.key.' + url + '|' + space;
-      var hash = (loc && loc.hash) || '', IN_LINK = /(^#|[&?\/])k=([A-Za-z0-9_-]{16,200})(?=$|[&\/])/;
-      var inLink = IN_LINK.exec(hash), linked = inLink && fits(inLink[2]) ? inLink[2] : null, kept = null;
-      try { kept = box.getItem(KSLOT); } catch (_) { kept = null; }
-      if (kept && !fits(kept)) kept = null;
-      /* A link's key is used for this visit. It is remembered only when nothing else is: someone else's link must not
-         quietly replace the circle this browser already had, or its own notes would be out of reach from then on.
-         db.adopt() is how a page says "this one from now on". */
-      key = linked || kept;
-      if (!key) key = random(24);
-      if (!kept) remember(key);
-      if (loc && !hash) {
-        /* make the address bar the link to share, unless the page uses the # for something of its own */
-        try { root.history.replaceState(root.history.state, '', '#k=' + key); } catch (_) { /* not allowed here */ }
-      }
-      /* The link was read once, above, and everything made since belongs to that circle. So when the address under the
-         page comes to carry the key this browser now keeps (`location.href = db.fresh()`, or after db.adopt() elsewhere),
-         load the page again and let it start in that one. Only that key: a link to someone else's circle, clicked or
-         pasted into this tab, must not throw away what is on the page and move it there. Open such a link in a new tab. */
-      if (loc && typeof root.addEventListener === 'function') root.addEventListener('hashchange', function () {
-        var now = IN_LINK.exec(String(loc.hash || '')), mine = null;
-        try { mine = box.getItem(KSLOT); } catch (_) { mine = null; }
-        if (now && now[2] !== key && fits(now[2]) && now[2] === mine) { try { loc.reload(); } catch (_) { /* not allowed here */ } }
-      });
-    }
-    if (key !== null && !/^[A-Za-z0-9_-]{16,200}$/.test(key)) throw new Error('persistable: a key is 16 to 200 letters, digits, - and _');
-    var query = function (more) { var q = [].concat(key ? ['k=' + key] : [], more || []); return q.length ? '?' + q.join('&') : ''; };
-    var linkFor = function (k) { return loc ? String(loc.href).split('#')[0] + '#k=' + k : null; };
-    function link() { return key ? linkFor(key) : null; }
-    /* Changing circles, with key: 'link'. adopt() remembers the key in use in place of whichever was remembered, so this
-       browser comes back to this circle. fresh() makes a new key, remembers it and returns its link; go to that link
-       (the page reloads itself, see above) to be in the new, empty circle. */
-    function adopt() { return !!(KSLOT && key) && remember(key); }
-    function fresh() { if (!KSLOT || !loc) return null; var k = random(24); return remember(k) ? linkFor(k) : null; }
+    /* the circle, if the page asked for one: the key itself is worked out by the client, the same for every store */
+    var query = function (more) { var key = kit.key(), q = [].concat(key ? ['k=' + key] : [], more || []); return q.length ? '?' + q.join('&') : ''; };
 
     /* this browser's secret: made up here, kept here; the store only keeps a fingerprint of it */
     var secret = null;
@@ -407,7 +421,7 @@
     }
     var at = function (name, id) { return name + '/' + id; };
     return {
-      key: key, link: link, adopt: adopt, fresh: fresh,
+      keys: true,
       me: function () { return call('GET', '_me', undefined, 'whoami'); },
       list: function (name) { return call('GET', name, undefined, 'list'); },
       /* null for the store's own "no such object", not for any 404 on the way */

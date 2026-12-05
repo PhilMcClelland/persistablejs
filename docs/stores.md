@@ -47,7 +47,7 @@ A store that polls costs one full read of a collection for each change to it whi
 
 The aim is that the store does not matter: a page written for one runs unchanged on every other. A new store therefore does everything in "What every store does", including the ways in (keys and tokens) and telling the client what changed, preferably over a connection it keeps open. If its backend cannot do something, that belongs in the client for every store, not in a refusal from this one. `AGENTS.md`, "Working on this repo itself", has the full list.
 
-A store is a function `(opt, kit) => store`. `opt` is what the page passed to `Persistable`. `kit` has `space`, `storage` (`getItem`, `setItem`), `fetch`, `random(n)` (hex of `n` random bytes) and `mark(up)`, which the store calls with `true` when its backend answers (even with a refusal) and `false` when it does not.
+A store is a function `(opt, kit) => store`. `opt` is what the page passed to `Persistable`. `kit` has `space`, `storage` (`getItem`, `setItem`), `fetch`, `random(n)` (hex of `n` random bytes), `mark(up)`, which the store calls with `true` when its backend answers (even with a refusal) and `false` when it does not, and `key()`, the circle's key or `null`. The client works out the key (the link, the address bar, `adopt`, `fresh`) the same for every store; a store that takes keys says `keys: true` and sends `kit.key()` with each request, and its backend names the circle from it (see "What every store does").
 
 The store returns:
 
@@ -62,7 +62,7 @@ The store returns:
   // one of these two, or neither (then watch() does nothing):
   listen(ear),                // push: call ear.state(true|false) as the line comes and goes and ear.change(name, what) for each change; return a stop function
   pulse(),                    // -> Promise<{ [collection]: anything that differs when the collection has changed }>
-  // optional: key, readOnly, link(), adopt(), fresh()
+  // optional: keys (true: this store sends kit.key()), readOnly
 }
 ```
 
