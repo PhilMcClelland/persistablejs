@@ -13,8 +13,8 @@
 
    How it differs from the Worker. People are signed in anonymously (no account, no redirect), and the session is kept
    in localStorage under "persistable.supabase.<url>". There is no live connection: the client asks every few seconds
-   which collections changed, so watch() hears a collection's name without what changed in it, and subscribe() calls
-   onResync. There are no link keys yet: passing `key` is refused, so a page cannot think it is private when it is
+   which collections changed, so watch() hears a collection's name without what changed in it; subscribe() still hands
+   over each change, which the client works out by reading the collection again. There are no link keys yet: passing `key` is refused, so a page cannot think it is private when it is
    not. Values are kept as the text that was sent, so a number too big for a page (1e400) reads
    back as Infinity, where the Worker would have stored null. Talks to the project over plain HTTPS; no SDK. */
 (function (root) {

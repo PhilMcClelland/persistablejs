@@ -37,19 +37,22 @@ await step('a store can be a function, and the client checks names and ids befor
   why = null; try { db.collection('Bad Name'); } catch (e) { why = e.message; } if (!/collection name/.test(why || '')) throw new Error('a bad name was taken: ' + why);
   eq([db.key, db.readOnly, db.link(), db.adopt(), db.fresh(), 'readKey' in db], [null, false, null, false, null, false], 'a store with no keys');
 });
-await step('a store with a pulse: watchers hear which collection changed, subscribers are told to read again, and only then', async () => {
+await step('a store with a pulse: watchers hear which collection changed; subscribers hear each create, update and delete all the same', async () => {
   const m = memory(), db = Persistable({ store: (o, k) => m.make(o, k), space: 'here', poll: 250 }), things = db.collection('things'), other = db.collection('other');
-  const heard = [], states = [], resyncs = [], otherResyncs = [];
+  const before = await things.create({ was: 'there' });   // there before subscribe: never handed over
+  const heard = [], states = [], told = [], resyncs = [], otherResyncs = [];
   const stop = db.watch((name, what) => heard.push([name, what === undefined ? 'no detail' : what]), up => states.push(up));
-  const stopA = things.subscribe({ onResync: () => resyncs.push(1), onCreate: () => { throw new Error('onCreate from a store that cannot say what changed'); } });
-  const stopB = other.subscribe({ onResync: () => otherResyncs.push(1) });
-  await wait(400); eq([heard, states, resyncs], [[], [true], []], 'nothing has changed yet');
+  const stopA = things.subscribe({ onCreate: o => told.push('create ' + o.data.a), onUpdate: o => told.push('update ' + o.open.b), onDelete: id => told.push('delete ' + (id === before.id ? 'before' : id)), onResync: () => resyncs.push(1) });
+  const stopB = other.subscribe({ onResync: () => otherResyncs.push(1) });   // onResync alone: told to read again, as before
+  await wait(400); eq([heard, states, told, resyncs], [[], [true], [], []], 'nothing has changed yet');
   const made = await things.create({ a: 1 }); await wait(400);
-  eq([heard, resyncs.length, otherResyncs.length], [[['things', 'no detail']], 1, 0], 'after a create');
-  await things.setOpen(made.id, { b: 2 }); await wait(400); eq([heard.length, resyncs.length], [2, 2], 'after a change');
-  await wait(600); eq(heard.length, 2, 'quiet when nothing changes');
+  eq([heard, told, resyncs.length, otherResyncs.length], [[['things', 'no detail']], ['create 1'], 0, 0], 'after a create');
+  await things.setOpen(made.id, { b: 2 }); await wait(400); eq([heard.length, told], [2, ['create 1', 'update 2']], 'after a change');
+  await things.remove(before.id); await wait(400); eq(told, ['create 1', 'update 2', 'delete before'], 'after a delete');
+  await other.create({ x: 1 }); await wait(400); eq(otherResyncs.length, 1, 'a subscriber with onResync alone is told to read again');
+  await wait(600); eq(heard.length, 4, 'quiet when nothing changes');
   m.down = true; await wait(400); eq(states, [true, false], 'the store stopped answering');
-  m.down = false; await wait(400); eq([states, heard[heard.length - 1]], [[true, false, true], [null, 'no detail']], 'back: anything may have been missed');
+  m.down = false; await wait(400); eq([states, heard[heard.length - 1], told.length, resyncs.length], [[true, false, true], [null, 'no detail'], 3, 0], 'back: read again, and nothing new to tell');
   stop(); stopA(); stopB(); const asked = m.calls.length; await wait(600); eq(m.calls.length, asked, 'no asking once nobody is watching');
 });
 await step('a store with neither a pulse nor a push: watching does nothing, and says so by doing nothing', async () => {

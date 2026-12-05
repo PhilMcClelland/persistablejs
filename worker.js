@@ -411,7 +411,7 @@ export class Space {
     if (method === 'PATCH') {
       if (!('data' in body) && !('open' in body)) return no(400, 'send data, open or both');
       if ('data' in body && was.owner !== who && !trusted) return no(403, 'only whoever created this can change its data');
-      const next = Object.assign({}, was, { updated: now });
+      const next = Object.assign({}, was, { updated: Math.max(now, was.updated + 1) });   // always later than the last write, even in the same millisecond: subscribe compares by it
       if ('data' in body) next.data = merge(was.data, body.data);
       if ('open' in body) next.open = merge(was.open, body.open);
       /* the open part is anyone's to change, so it has a small limit of its own: nobody can pad it until the author's

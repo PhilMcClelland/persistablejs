@@ -49,10 +49,12 @@ await step('fresh() starts a new circle and returns its link', async () => {
 });
 await step('every watcher on a page shares one connection, which closes with the last of them', async () => {
   const p = page(), db = p.open({}, {}), heard = { a: [], b: [], all: [], state: [] };
+  await db.collection('b').create({}, { id: 'y' });   // there before subscribe, so its delete is news
   const stops = [db.collection('a').subscribe({ onCreate: o => heard.a.push(o.id), onResync: () => heard.a.push('resync') }), db.collection('b').subscribe({ onDelete: id => heard.b.push(id) }), db.watch(name => heard.all.push(name), up => heard.state.push(up))];
   if (p.sockets.length !== 1) throw new Error(p.sockets.length + ' connections for three watchers');
+  await soon();   // subscribe's first read of what is already there
   const ws = p.sockets[0]; ws.onopen();
-  ws.onmessage({ data: JSON.stringify({ collection: 'a', op: 'create', id: 'x', object: { id: 'x' } }) });
+  ws.onmessage({ data: JSON.stringify({ collection: 'a', op: 'create', id: 'x', object: { id: 'x', updated: 1 } }) });
   ws.onmessage({ data: JSON.stringify({ collection: 'b', op: 'delete', id: 'y' }) });
   if (heard.a.join() !== 'x' || heard.b.join() !== 'y' || heard.all.join() !== 'a,b' || heard.state.join() !== 'true') throw new Error(JSON.stringify(heard));
   stops[0](); stops[1]();
@@ -116,21 +118,23 @@ await step('a page with no real site uses the space "default", whatever its brow
 });
 await step('subscribe hands over the whole object when the store left it out, and keeps the order', async () => {
   const p = page(), db = p.open({}, {}), c = db.collection('large'), heard = [];
-  await c.create({ text: 'big' }, { id: 'x' });
+  await c.create({ text: 'small' }, { id: 'x' });
   c.subscribe({ onCreate: o => heard.push('create ' + o.id + ' ' + o.data.text), onUpdate: o => heard.push('update ' + o.id + ' ' + o.data.text), onDelete: id => heard.push('delete ' + id), onResync: () => heard.push('resync') });
   const all = []; db.watch((name, what) => all.push(what));
+  await soon(); await c.update('x', { text: 'big' });   // after subscribe's first read: a real change, so `updated` moves
   const ws = p.sockets[0], say = what => ws.onmessage({ data: JSON.stringify(Object.assign({ collection: 'large' }, what)) }); ws.onopen();
-  say({ op: 'update', id: 'x' }); say({ op: 'create', id: 'y', object: { id: 'y', data: { text: 'small' } } }); say({ op: 'delete', id: 'y' }); say({ op: 'create', id: 'never-there' });
+  say({ op: 'update', id: 'x' }); say({ op: 'create', id: 'y', object: { id: 'y', updated: Date.now(), data: { text: 'small' } } }); say({ op: 'delete', id: 'y' }); say({ op: 'create', id: 'never-there' });
   if (heard.length) throw new Error('something was handed over before the object was fetched: ' + heard);
   await soon();
   if (heard.join() !== 'update x big,create y small,delete y') throw new Error('heard ' + JSON.stringify(heard));
   if (all.length !== 4 || 'object' in all[0]) throw new Error('watch() should hear each change as the store sent it: ' + JSON.stringify(all));
-  say({ op: 'delete', id: 'z' }); if (heard.length !== 4) throw new Error('with nothing waiting, a change should be handed over at once');
+  say({ op: 'delete', id: 'x' }); if (heard.length !== 4) throw new Error('with nothing waiting, a change should be handed over at once');
 });
 await step('subscribe fetches a large object once for a run of changes, and never hands over an older state after a newer one', async () => {
   let gets = 0; const p = page(), db = p.open({ fetch: (u, i) => { if ((!i || !i.method || i.method === 'GET') && /\/burst\/x/.test(String(u))) gets++; return mock(u, i); } }, {}), c = db.collection('burst'), heard = [];
-  await c.create({ n: 3 }, { id: 'x' }); const now = (await c.get('x')).updated; gets = 0;
+  await c.create({ n: 1 }, { id: 'x' });
   c.subscribe({ onUpdate: o => heard.push(o.data.n) });
+  await soon(); await new Promise(r => setTimeout(r, 3)); await c.update('x', { n: 3 }); const now = (await c.get('x')).updated; gets = 0;
   const ws = p.sockets[0], say = what => ws.onmessage({ data: JSON.stringify(Object.assign({ collection: 'burst' }, what)) }); ws.onopen();
   for (let i = 0; i < 20; i++) say({ op: 'update', id: 'x' });
   say({ op: 'update', id: 'x', object: { id: 'x', updated: now - 5, data: { n: 2 } } });   // a small change sent before the store reached n: 3
@@ -143,6 +147,49 @@ await step('subscribe says "read it again" when the object cannot be fetched', a
   db.collection('large').subscribe({ onUpdate: o => heard.push('update'), onResync: () => heard.push('resync') });
   p.sockets[0].onopen(); down = true; p.sockets[0].onmessage({ data: '{"collection":"large","op":"update","id":"x"}' }); await soon();
   if (heard.join() !== 'resync') throw new Error('heard ' + JSON.stringify(heard));
+});
+await step('after a break in the line, subscribe reads the collection again and hands over what was missed, the same as a store that polls', async () => {
+  const p = page(), db = p.open({}, {}), c = db.collection('gap'), heard = [];
+  const keep = await c.create({ t: 'kept' }), drop = await c.create({ t: 'dropped' });
+  c.subscribe({ onCreate: o => heard.push('create ' + o.data.t), onUpdate: o => heard.push('update ' + o.data.t), onDelete: id => heard.push('delete ' + (id === drop.id ? 'dropped' : id)), onResync: () => heard.push('resync') });
+  await soon(); const ws = p.sockets[0]; ws.onopen();
+  ws.onclose();   // the line drops; meanwhile the store changes
+  await new Promise(r => setTimeout(r, 3)); await c.update(keep.id, { t: 'changed' }); await c.remove(drop.id); await c.create({ t: 'new' });
+  p.sockets[p.sockets.length - 1].onopen(); await soon(); await soon();
+  if (heard.slice().sort().join() !== ['create new', 'delete dropped', 'update changed'].sort().join()) throw new Error('heard ' + JSON.stringify(heard));
+});
+await step('a create pushed after a reread already handed the object over is not handed over twice', async () => {
+  const p = page(), db = p.open({}, {}), c = db.collection('race'), heard = [];
+  c.subscribe({ onCreate: o => heard.push('create ' + o.id), onUpdate: o => heard.push('update ' + o.id) });
+  await soon(); const ws = p.sockets[0]; ws.onopen();
+  const o = await c.create({ t: 1 }, { id: 'r1' });
+  ws.onclose(); p.sockets[p.sockets.length - 1].onopen(); await soon(); await soon();   // the reread finds r1
+  p.sockets[p.sockets.length - 1].onmessage({ data: JSON.stringify({ collection: 'race', op: 'create', id: 'r1', object: o }) }); await soon();
+  if (heard.join() !== 'create r1') throw new Error('heard ' + JSON.stringify(heard));
+});
+await step('a subscriber with onResync alone is told to read again, as before; one whose reread fails is told the same', async () => {
+  let down = false; const p = page(), db = p.open({ fetch: (u, i) => (down && /\/only\b|\/fails\b/.test(String(u)) ? Promise.reject(new TypeError('no network')) : mock(u, i)) }, {}), a = [], b = [];
+  db.collection('only').subscribe({ onResync: () => a.push('resync') });
+  db.collection('fails').subscribe({ onCreate: () => b.push('create'), onResync: () => b.push('resync') });
+  await soon(); const ws = p.sockets[0]; ws.onopen(); ws.onclose(); down = true; p.sockets[p.sockets.length - 1].onopen(); await soon(); await soon();
+  if (a.join() !== 'resync' || b.join() !== 'resync') throw new Error('heard ' + JSON.stringify({ a, b }));
+});
+await step('when the first read fails, the first reread starts the record and says only "read it again", not every object as new', async () => {
+  let down = true; const p = page(), db = p.open({ fetch: (u, i) => (down && /\/first\b/.test(String(u)) ? Promise.reject(new TypeError('no network')) : mock(u, i)) }, {}), heard = [];
+  const c = db.collection('first'); down = false; await c.create({ t: 1 }); await c.create({ t: 2 }); down = true;
+  c.subscribe({ onCreate: o => heard.push('create'), onResync: () => heard.push('resync') });
+  await soon(); down = false; const ws = p.sockets[0]; ws.onopen(); ws.onclose(); p.sockets[p.sockets.length - 1].onopen(); await soon(); await soon();
+  if (heard.join() !== 'resync') throw new Error('heard ' + JSON.stringify(heard));
+  await c.create({ t: 3 }); ws.onclose(); p.sockets[p.sockets.length - 1].onclose(); p.sockets[p.sockets.length - 1].onopen(); await soon(); await soon();
+  if (heard.join() !== 'resync,create') throw new Error('then heard ' + JSON.stringify(heard));
+});
+await step('many "something changed" in a row are at most one reread running and one waiting', async () => {
+  let lists = 0; const p = page(), db = p.open({ fetch: (u, i) => { if ((!i || !i.method || i.method === 'GET') && /\/many(\?|$)/.test(String(u))) lists++; return mock(u, i); } }, {}), c = db.collection('many');
+  c.subscribe({ onCreate() {} }); await soon(); lists = 0;
+  const ws = p.sockets[0]; ws.onopen();
+  for (let i = 0; i < 10; i++) ws.onmessage({ data: 'many' });   // a store that says only the collection's name
+  await soon(); await soon();
+  if (lists < 1 || lists > 2) throw new Error(lists + ' reads for 10 notices');
 });
 await step('onStatus: while the store is down the client asks again, more slowly each time, and stops when it answers', async () => {
   let down = true, asked = 0; const p = page('', { held: true }), heard = [];

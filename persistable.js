@@ -17,12 +17,18 @@
      await votes.setOpen(id, { counted: true });   // `open`: anyone
      await votes.remove(id);                       // only its creator; takes anything created with { parent: id }
      db.watch((name, what) => { … }, up => { … }); // called when a collection changes (null: anything may have); returns a stop function.
-                                                   // `what` is { collection, op: 'create'|'update'|'delete'|'clear', id, object? }
+                                                   // The low-level signal: for what changed, use subscribe. `what` may be
+                                                   // missing on any store (one that polls says only the collection's name).
+                                                   // When there, it is { collection, op: 'create'|'update'|'delete'|'clear', id, object? }
                                                    // ('clear': the owner emptied the collection). `object` is the new state;
                                                    // the store leaves it out of a delete, a clear, and any object over 8 KB
                                                    // (get(id) has it). The optional second function hears true and false as
                                                    // the connection comes and goes.
-     votes.subscribe({ onCreate(o) {}, onUpdate(o) {}, onDelete(id) {}, onResync() {} });   // the same, sorted out per collection; returns a stop function.
+     votes.subscribe({ onCreate(o) {}, onUpdate(o) {}, onDelete(id) {}, onResync() {} });   // what changed in one collection; returns a stop function.
+                                                   // The same on every store: when a store says only that the collection
+                                                   // changed, or the connection comes back, the client reads it again and
+                                                   // works out what was created, changed and deleted. onResync is heard
+                                                   // only if that read fails, or when it is the only function given.
                                                    // onCreate and onUpdate always get the object: a large one is fetched first.
                                                    // However many of these a page has, they share one connection.
                                                    // It hears changes from now on: call list() once for what is already there.
@@ -160,37 +166,64 @@
         setOpen: function (id, open) { return patch(id, { open: open }); },
         patch: patch,
         remove: function (id) { return one(id, function () { return store.remove(name, id); }); },
-        /* What changed in this collection, as it happens. onResync: the connection came back, or the store can only
-           say that something here changed, so read it again.
+        /* What changed in this collection, as it happens, the same on every store. A store that pushes says what changed;
+           one that cannot (it polls), and any store after a break in the line, says only that something here changed:
+           then the collection is read again and compared with what this subscriber has been told, so it still hears each
+           create, update and delete. `last` is that record (id -> updated), started from one list() when subscribe is
+           called, which says nothing. A subscriber with onResync alone is told "read it again" instead, as before 0.4.0.
            The store leaves a large object out of what it sends, so that one is fetched first. While one is being
-           fetched the changes behind it wait their turn, so they still arrive in order. */
+           fetched, or the collection read, the changes behind it wait their turn, so they still arrive in order. */
         subscribe: function (on) {
           var line = null, off = false, due = Object.create(null), last = Object.create(null);   // keyed by ids, and "constructor" is an id
-          /* never an older state after a newer one: a fetched object is the store's present state, and a small change
-             queued behind the fetch still carries what the object was before */
-          var give = function (fn, o) { if (off || (last[o.id] && o.updated < last[o.id])) return; last[o.id] = o.updated; fn.call(on, o); };
+          var each = !!(on.onCreate || on.onUpdate || on.onDelete), queued = false, known = false;
+          var resync = function () { if (!off && on.onResync) on.onResync(); };
+          /* never an older state after a newer one, nor the same one twice (a reread can hold an object whose pushed
+             change is still queued behind it): a fetched object is the store's present state */
+          var give = function (fn, o) { var at = o.updated == null ? 0 : o.updated; if (off || (last[o.id] !== undefined && at <= last[o.id])) return; last[o.id] = at; if (fn) fn.call(on, o); };
+          var gone = function (id) { if (off || last[id] === undefined) return; delete last[id]; if (on.onDelete) on.onDelete(id); };
+          /* read the collection and tell the subscriber how it differs from what they were told */
+          var reread = function () {
+            queued = false;
+            return store.list(name).then(function (all) {
+              if (off) return;
+              /* the first list() failed, so nothing is known to compare with: start the record here, and say only "read it again" */
+              if (!known) { known = true; all.forEach(function (o) { last[o.id] = o.updated == null ? 0 : o.updated; }); resync(); return; }
+              var now = Object.create(null);
+              all.forEach(function (o) { now[o.id] = true; give(last[o.id] === undefined ? on.onCreate : on.onUpdate, o); });
+              Object.keys(last).forEach(function (id) { if (!now[id]) gone(id); });
+            }, resync);
+          };
           var hand = function (what) {
             if (off) return null;
-            if (!what || what.op === 'clear') { if (on.onResync) on.onResync(); return null; }   // reconnected, or the owner cleared the collection
-            if (what.op === 'delete') { delete last[what.id]; if (on.onDelete) on.onDelete(what.id); return null; }
+            if (!what || what.op === 'clear') { if (each) return reread(); resync(); return null; }   // reconnected, a store that says only where, or the owner cleared the collection
+            if (what.op === 'delete') { gone(what.id); return null; }
             /* A large object is left out of what is sent, and fetched. Many changes to one in a row are one fetch, made
                when the last of them comes up: anyone may change `open`, and a page must not be made to download 100 KB
                for each change they send. */
             if (!what.object && due[what.id]) { if (--due[what.id] > 0) return null; delete due[what.id]; }
-            var fn = what.op === 'create' ? on.onCreate : what.op === 'update' ? on.onUpdate : null;
-            if (!fn) return null;
-            if (what.object) { give(fn, what.object); return null; }
-            /* gone again already: its delete is on the way. No answer: say "read it again" rather than nothing */
-            return get(what.id).then(function (o) { if (o) give(fn, o); }, function () { if (!off && on.onResync) on.onResync(); });
+            if (what.op !== 'create' && what.op !== 'update') return null;
+            var fn = function (o) { return last[o.id] === undefined ? on.onCreate : on.onUpdate; };   // a create already seen in a reread is an update, or nothing
+            if (what.object) { give(fn(what.object), what.object); return null; }
+            /* gone again already: its delete is on the way. No answer: read it again rather than say nothing */
+            return get(what.id).then(function (o) { if (o) give(fn(o), o); }, function () { if (each) return reread(); resync(); });
           };
-          var stop = watch(function (changed, what) {
-            if (changed !== null && changed !== name) return;
-            if (!what) what = null;   // a store that cannot say what changed says only where: read it again
-            if (what && !what.object && (what.op === 'create' || what.op === 'update')) due[what.id] = (due[what.id] || 0) + 1;
+          var queue = function (what) {
             var p = line ? line.then(function () { return hand(what); }) : hand(what);
             if (!p) return;
             var mine = line = p.then(null, function (e) { setTimeout(function () { throw e; }, 0); });   // a handler's error, where the console will show it
             mine.then(function () { if (line === mine) line = null; });
+          };
+          /* what is already there, told to nobody: changes that come meanwhile wait behind it */
+          if (each) {
+            var seed = line = store.list(name).then(function (all) { if (known) return; known = true; all.forEach(function (o) { last[o.id] = o.updated == null ? 0 : o.updated; }); }, function () { /* the first reread starts the record instead */ });
+            seed.then(function () { if (line === seed) line = null; });
+          }
+          var stop = watch(function (changed, what) {
+            if (changed !== null && changed !== name) return;
+            if (!what) what = null;   // a store that cannot say what changed says only where
+            if (what === null && each) { if (queued) return; queued = true; }   // one reread waiting is enough for any number of these
+            if (what && !what.object && (what.op === 'create' || what.op === 'update')) due[what.id] = (due[what.id] || 0) + 1;
+            queue(what);
           });
           return function () { off = true; stop(); };
         }

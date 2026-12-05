@@ -34,7 +34,7 @@ You need a Supabase project (the free tier is enough) and permission to change i
    </script>
    ```
 
-   The calls after that line are the same as with the Worker, with one difference to code for: this store cannot say what changed. `subscribe` calls only `onResync`, within about four seconds of a change (the page's own included), never `onCreate`, `onUpdate` or `onDelete`. Draw from `list()` in `onResync`, and after the page's own writes. Code written that way works on every store. Each deployed prototype gets its own space, named after its origin; pass `space: 'a-name'` to share one between addresses.
+   The calls after that line are the same as with the Worker, with one difference you may notice: this store polls, so a change arrives within about four seconds, not at once. `subscribe` still hands over each create, update and delete: the client reads the collection again and works out what changed. Each deployed prototype gets its own space, named after its origin; pass `space: 'a-name'` to share one between addresses.
 
 ## Keep a quiet project awake (optional)
 

@@ -38,7 +38,14 @@ const pushed = [], large = [], stop = ben.watch((name, what) => pushed.push(what
 await wait(lag);
 let made;
 await step('a person can add an object', async () => { made = await things(ada).create({ label: 'one' }, { open: { votes: 0 } }); if (!made.id || made.data.label !== 'one' || made.open.votes !== 0) throw new Error('unexpected: ' + JSON.stringify(made)); });
-await step(worker ? 'the change is pushed to someone watching' : 'someone watching hears that the collection changed', async () => { await wait(lag); const got = pushed.find(p => p.collection === 'things'); if (!got) throw new Error(worker ? 'nothing arrived over the WebSocket' : 'nothing was heard'); if (worker && (got.op !== 'create' || got.id !== made.id || !got.object || got.object.data.label !== 'one')) throw new Error('the change arrived without saying what changed: ' + JSON.stringify(got)); });
+await step('someone watching hears that the collection changed', async () => { await wait(lag); if (!pushed.find(p => p.collection === 'things')) throw new Error('nothing was heard'); });
+await step('a subscriber hears each create, update and delete, on every store', async () => {
+  const heard = [], stopSub = ben.collection('subs').subscribe({ onCreate: o => heard.push('create ' + o.data.n), onUpdate: o => heard.push('update ' + o.open.n), onDelete: () => heard.push('delete') });
+  await wait(lag); const t = ada.collection('subs'), o = await t.create({ n: 1 }); await wait(lag);
+  await t.setOpen(o.id, { n: 2 }); await wait(lag); await t.remove(o.id); await wait(lag); stopSub();
+  if (heard.join() !== 'create 1,update 2,delete') throw new Error('heard ' + JSON.stringify(heard));
+});
+if (worker) await step('the Worker pushes what changed with the object', async () => { const got = pushed.find(p => p.collection === 'things'); if (!got || got.op !== 'create' || got.id !== made.id || !got.object || got.object.data.label !== 'one') throw new Error('the change arrived without saying what changed: ' + JSON.stringify(got)); });
 if (worker) await step('a large object is pushed without its contents, and the client fetches them', async () => {
   await things(ada).update(made.id, { pad: 'x'.repeat(20000) }); await wait(lag);
   const got = pushed.find(p => p.op === 'update' && p.id === made.id); if (!got) throw new Error('nothing arrived over the WebSocket'); if (got.object) throw new Error('a 20 KB object was sent to every listener');
@@ -54,6 +61,7 @@ if (worker) await step('a listener only listens: its ping is answered, and anyth
 await step('someone else can read it, and an object that is not there reads as null', async () => { const all = await things(ben).list(), one = await things(ben).get(made.id), none = await things(ben).get('no-such-object'); if (all.length !== 1 || one.data.label !== 'one' || one.owner !== (await ada.me()).id || none !== null) throw new Error('unexpected: ' + JSON.stringify([all, none])); });
 if (worker) await step('an address with a slash on the end, or an empty part, is no address', async () => { for (const path of ['things/', 'things//' + made.id]) { const r = await fetch(at(path)); if (r.status !== 404) throw new Error(path + ': expected 404, got ' + r.status); } });
 await step('someone else can change its open part', async () => { const got = await things(ben).setOpen(made.id, { votes: 1 }); if (got.open.votes !== 1 || got.data.label !== 'one') throw new Error('unexpected: ' + JSON.stringify(got)); });
+await step('every write moves `updated` on, even several in the same millisecond (subscribe compares by it)', async () => { const t = ada.collection('ticks'), o = await t.create({ n: 0 }); let at = o.updated; const all = await Promise.all([1, 2, 3].map(n => t.setOpen(o.id, { n }))); const got = (await t.get(o.id)).updated; for (const x of all) if (!(x.updated > at - 1)) throw new Error('updated went back'); if (!(got > o.updated)) throw new Error('updated did not move: ' + o.updated + ' then ' + got); const seen = new Set(all.map(x => x.updated)); if (seen.size !== all.length) throw new Error('two writes left the same updated: ' + JSON.stringify(all.map(x => x.updated))); await t.remove(o.id); });
 await step('the client refuses a read key', async () => { let why = null; try { person({ read: 'a'.repeat(40) }); } catch (e) { why = e; } if (!why || !/read keys were removed/.test(why.message)) throw new Error('the read option was taken'); });
 await step('someone else cannot change its data', () => refuses('changing another person\'s data', 403, () => things(ben).update(made.id, { label: 'hijacked' })));
 await step('someone else cannot delete it', () => refuses('deleting another person\'s object', 403, () => things(ben).remove(made.id)));

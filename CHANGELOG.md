@@ -2,6 +2,12 @@
 
 Every file says its version in its first line, and a page can ask the client with `Persistable.version`. A deployed store runs whatever `worker.js` it was deployed with. After pulling a change to `worker.js`, deploy again; copy `persistable.js` again when it changes.
 
+## Unreleased
+
+- `subscribe` hands over each create, update and delete on every store. When a store can say only that a collection changed (one that polls, like Supabase), or after a break in the line, the client reads the collection again and works out what changed. Before, it called `onResync`. A subscriber that passes only `onResync` is still told to read again; `onResync` otherwise means the read failed.
+- Every write moves `updated` on, even several in the same millisecond (the Worker could repeat one before). `verify.mjs` checks it, and that a subscriber hears each change, on every store.
+- `docs/stores.md`, "What every store does", is now the contract, including the ways in and the events.
+
 ## 0.3.0
 
 Read keys are gone. A page that passed `read`, or an address that carries `?r=`, is now refused with a message saying so, not ignored: ignored, a page that relied on one would quietly put its visitors in the open space anyone can write to. Nothing else changes for what worked in 0.2.0; keyed circles (`key: 'link'`, a fixed key) are named exactly as before, so existing ones keep their data. Deploy `worker.js` again and copy `persistable.js` again.
