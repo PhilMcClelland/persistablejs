@@ -23,7 +23,7 @@ import { route, SpaceRules, no, bytes, MAX_FEED_OBJECT } from './core.js';
 const MAX_LISTENERS = 200, MAX_SPACES_AWAKE = 10000;
 
 /* ---- storage: by key, per space (see the top of core.js), with a request's writes held until it ends ---- */
-function memoryDriver() {
+export function memoryDriver() {
   const all = new Map();   // space -> Map(key -> JSON text)
   return {
     read: (space, key) => { const m = all.get(space); return m && m.has(key) ? m.get(key) : undefined; },
@@ -39,9 +39,20 @@ function memoryDriver() {
   };
 }
 async function sqliteDriver(file) {
-  const { DatabaseSync } = await import('node:sqlite');
-  const db = new DatabaseSync(file);
-  db.exec("pragma journal_mode = wal; create table if not exists kv (space text not null, k text not null, v text not null, primary key (space, k)) without rowid;");
+  let DatabaseSync;
+  try { ({ DatabaseSync } = await import('node:sqlite')); } catch (_) { throw new Error('persistable: keeping a file needs node:sqlite, in Node 22.13 or later (this is ' + process.version + ')'); }
+  let db;
+  try { db = new DatabaseSync(file); } catch (e) { throw new Error('persistable: cannot open ' + file + ': ' + e.message); }
+  /* One process per file, held to: the queues that keep a space's requests apart live in one process, and a second
+     one on the same file would count from the same numbers and could make up a second random value for a new space.
+     An exclusive lock, taken by a first write now, makes a second process fail at once instead. */
+  try {
+    db.exec("pragma locking_mode = exclusive; pragma journal_mode = wal; create table if not exists kv (space text not null, k text not null, v text not null, primary key (space, k)) without rowid;");
+    db.exec('begin immediate; commit;');
+  } catch (e) {
+    try { db.close(); } catch (_) { /* never opened */ }
+    throw new Error(/locked|busy/i.test(e.message) ? 'persistable: ' + file + ' is in use by another process (run one per file)' : 'persistable: cannot use ' + file + ': ' + e.message);
+  }
   const get = db.prepare('select v from kv where space = ? and k = ?'), put = db.prepare('insert into kv (space, k, v) values (?, ?, ?) on conflict (space, k) do update set v = excluded.v');
   const del = db.prepare('delete from kv where space = ? and k = ?'), wipe = db.prepare('delete from kv where space = ?');
   const scan = db.prepare("select k, v from kv where space = ? and k >= ? and k < ? order by k");
@@ -91,7 +102,7 @@ function frame(op, payload) {
 }
 class Line {
   constructor(socket, feed2, until) {
-    this.socket = socket; this.feed2 = feed2; this.until = until; this.closed = false; this.buffer = Buffer.alloc(0); this.onclose = null;
+    this.socket = socket; this.feed2 = feed2; this.until = until; this.closed = false; this.buffer = Buffer.alloc(0); this.onclose = null; this.heard = Date.now();
     socket.on('data', d => this.data(d));
     socket.on('close', () => this.gone());
     socket.on('error', () => this.gone());
@@ -107,6 +118,7 @@ class Line {
   /* A listener only listens: its keep-alive "ping" (as text, or as a ping frame) is answered, and anything else it
      says ends the call, as on the Worker. Frames from a browser are masked; one that is not is not a browser's. */
   data(chunk) {
+    this.heard = Date.now();   // anything at all, its keep-alive included, says it is still there
     this.buffer = Buffer.concat([this.buffer, chunk]);
     while (this.buffer.length >= 2 && !this.closed) {
       const b = this.buffer, op = b[0] & 15, masked = b[1] & 128; let n = b[1] & 127, at = 2;
@@ -127,17 +139,20 @@ class Line {
 }
 
 /* ---- the store: spaces woken on demand, each with its rules, its queue and its listeners ---- */
-export async function createStore({ env = process.env, db = env.PERSISTABLE_DB, slow = false } = {}) {
-  const driver = db ? await sqliteDriver(db) : memoryDriver();
+export async function createStore({ env = process.env, db = env.PERSISTABLE_DB, slow = false, driver = null, quiet = 75000 } = {}) {
+  /* driver: anything with read, scan, commit and spaces, as memoryDriver below has: where else a space's keys could live */
+  driver = driver || (db ? await sqliteDriver(db) : memoryDriver());
   const awake = new Map(), waiting = new Map();   // name -> { rules, store, lines, queue };  socket number -> raw socket
   let sockets = 0;
   function space(name) {
     let s = awake.get(name);
     if (s) { awake.delete(name); awake.set(name, s); return s; }   // most recently used last
     const store = spaceStore(driver, name, slow), lines = new Set();
-    s = { store, lines, queue: Promise.resolve(), busy: 0 };
+    s = { store, lines, queue: Promise.resolve(), busy: 0, told: [] };
     s.rules = new SpaceRules(store, {
-      tell(collection, op, id, object) {
+      /* held until the request's writes are committed, so nobody hears of a change that was not kept; sent by say() */
+      tell(collection, op, id, object) { s.told.push([collection, op, id, object]); },
+      say(collection, op, id, object) {
         const full = JSON.stringify({ collection, op, id, object: object && bytes(object) <= MAX_FEED_OBJECT ? object : undefined });
         for (const l of lines) { if (l.spent()) continue; l.send(l.feed2 ? full : collection); }
       },
@@ -164,11 +179,11 @@ export async function createStore({ env = process.env, db = env.PERSISTABLE_DB, 
     const s = space(to.name);
     s.busy++;
     const run = s.queue.then(async () => {
-      try { const r = await s.rules.handle(to.request); s.store.commit(); return r; }
+      try { const r = await s.rules.handle(to.request); s.store.commit(); const told = s.told; s.told = []; for (const t of told) s.rules.hub.say(...t); return r; }
       catch (e) {
         /* nothing of a failed request is kept, and neither is what the space had in memory (its random value, made
            for a write that is now not kept): it is read afresh by the next request */
-        s.store.drop(); s.rules.salt = null; s.rules.unkept = false;
+        s.store.drop(); s.told = []; s.rules.salt = null; s.rules.unkept = false;
         console.error(e); return no(500, 'the store could not do that');
       }
       finally { s.busy--; }
@@ -176,6 +191,13 @@ export async function createStore({ env = process.env, db = env.PERSISTABLE_DB, 
     s.queue = run.then(() => null, () => null);
     return run;
   }
+  /* A listener that has said nothing for a while (a laptop shut, a network that dropped it without a word) is let
+     go: Cloudflare does this for the Worker. A page's client pings every 30 seconds. */
+  const sweep = setInterval(() => {
+    const before = Date.now() - quiet;
+    for (const s of awake.values()) for (const l of [...s.lines]) if (l.heard < before) l.close(1001, 'nothing heard');
+  }, Math.max(50, Math.floor(quiet / 3)));
+  if (sweep.unref) sweep.unref();
   /* Node's request, as the web's: what core.js reads */
   function asRequest(req, body, socketId) {
     const proto = req.socket.encrypted ? 'https' : 'http', url = proto + '://' + (req.headers.host || '127.0.0.1') + req.url;
@@ -189,15 +211,19 @@ export async function createStore({ env = process.env, db = env.PERSISTABLE_DB, 
     res.end(Buffer.from(await r.arrayBuffer()));
   }
   const server = http.createServer((req, res) => {
-    const chunks = []; let size = 0, over = false;
-    req.on('data', c => { size += c.length; if (size > 1 << 20) { over = true; req.destroy(); } else chunks.push(c); });
+    /* a body too big is answered, as the Worker answers it (413), not dropped: no answer would look like the store is down */
+    /* (the rest of it is read and thrown away first, up to 16 MB, since a client still sending would not hear an answer) */
+    const MOST = 1 << 20, tooBig = () => { if (!res.headersSent) { res.writeHead(413, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', Connection: 'close' }); res.end('{"message":"a request can be at most ' + MOST + ' bytes"}'); } };
+    const chunks = []; let size = 0, over = Number(req.headers['content-length']) > MOST;
+    req.on('data', c => { size += c.length; if (size > MOST) over = true; if (size > 16 * MOST) { tooBig(); req.destroy(); return; } if (!over) chunks.push(c); });
     req.on('end', async () => {
-      if (over) return;
+      if (over) { tooBig(); return; }
       try { await send(res, await fetch(asRequest(req, Buffer.concat(chunks)))); }
       catch (e) { console.error(e); if (!res.headersSent) { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end('{"message":"the store could not do that"}'); } }
     });
   });
   server.on('upgrade', async (req, socket) => {
+    socket.on('error', () => socket.destroy());   // first: Node no longer watches this socket, and a reset would end the process
     const id = String(++sockets), key = req.headers['sec-websocket-key'];
     let done = false;
     waiting.set(id, { accept(feed2, until, keep) {
@@ -217,7 +243,7 @@ export async function createStore({ env = process.env, db = env.PERSISTABLE_DB, 
     /* what a space keeps, for tests: key -> value, in key order */
     dump: name => Object.fromEntries(driver.scan(name, '').map(([k, v]) => [k, JSON.parse(v)])),
     listen: (port, host) => new Promise(ok => server.listen(port, host, () => ok(server.address()))),
-    close: () => new Promise(ok => { for (const s of awake.values()) for (const l of s.lines) l.close(1001, 'going away'); server.close(() => ok()); })
+    close: () => new Promise(ok => { clearInterval(sweep); for (const s of awake.values()) for (const l of s.lines) l.close(1001, 'going away'); server.close(() => ok()); })
   };
 }
 

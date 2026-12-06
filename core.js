@@ -1,7 +1,7 @@
 /*! Persistable.js 0.4.1 rules · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
 /* The rules every Persistable.js store keeps, in one place, written only against the web platform (fetch's Request
-   and Response, crypto.subtle, TextEncoder), so the same code runs on Cloudflare Workers, Deno, Bun and Node 18+.
-   worker.js puts it on Cloudflare; another host puts it somewhere else. What a store is (the shape, who is who,
+   and Response, crypto.subtle, TextEncoder), so the same code runs on Cloudflare Workers, Node 20+, Deno 2 and Bun
+   (tests/portable.mjs checks the last three). worker.js puts it on Cloudflare; server.mjs on a machine of your own. What a store is (the shape, who is who,
    circles, tokens, the owner, the limits, the addresses) is described at the top of worker.js.
 
    A host gives the rules two things for each space:
@@ -13,6 +13,9 @@
    and one promise: a space handles one request at a time, from its first read to its last write. A Durable Object
    gives that for free while every wait in between is a storage call (its input gates), which is why the rules never
    wait on anything else between reading a count and writing it back; any other host has to queue a space's requests.
+   Two more things a host owes, which Cloudflare does for the Worker: a request's writes are kept whole or not at all,
+   and its tells reach listeners only once they are kept (so nobody hears of a change that was lost); and a listener
+   that has gone quiet (a page pings every 30 seconds) is let go, or dead ones fill the space's places.
    route() is the front door: it checks the address and the caller, and says which space's rules answer. */
 
 const NAME = /^[a-z0-9][a-z0-9_-]{0,39}$/, ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/, KEY = /^[A-Za-z0-9_-]{16,200}$/;

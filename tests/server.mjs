@@ -38,6 +38,52 @@ for (const [what, db] of [['in memory', undefined], ['on a SQLite file', path.jo
   if (problems.length) { failed++; console.log('  FAIL ' + what + ', 200 writes at once: ' + problems.join('; ')); }
   else console.log('  ok   ' + what + ', 200 writes at once to two spaces: every one kept, and the counters agree');
 }
+/* what a long-running process has to look after itself, which Cloudflare does for the Worker */
+const net = await import('node:net'), { memoryDriver } = await import(path.join(root, 'server.mjs'));
+const check = async (what, fn) => { try { await fn(); console.log('  ok   ' + what); } catch (e) { failed++; console.log('  FAIL ' + what + '\n       ' + (e && e.message)); } };
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const upgrade = (port, address) => { const sock = net.connect(port, '127.0.0.1'); sock.on('error', () => {}); sock.write('GET ' + address + ' HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n'); return sock; };
+await check('a listener that drops before it is let in does not take the store down', async () => {
+  /* it waits behind 300 writes in its space's queue, and resets the connection while it waits: Node no longer
+     watches a socket it has handed over, so an unwatched error there would end the process */
+  const store = await createStore({ env, slow: true }), at = await store.listen(0, '127.0.0.1');
+  const writes = Array.from({ length: 300 }, () => store.fetch(new Request('http://store/v1/s/drops/things', { method: 'POST', headers: { Authorization: 'Bearer ' + 'k'.repeat(20), 'Content-Type': 'application/json' }, body: '{"data":{}}' })));
+  const sock = upgrade(at.port, '/v1/s/drops/_watch'); setTimeout(() => sock.resetAndDestroy(), 20);
+  await Promise.all(writes); await wait(200);
+  const r = await fetch('http://127.0.0.1:' + at.port + '/'); await store.close();
+  if (r.status !== 200) throw new Error('the store answered ' + r.status);
+});
+await check('a listener that has said nothing for a while is let go', async () => {
+  const store = await createStore({ env, quiet: 300 }), at = await store.listen(0, '127.0.0.1');
+  const sock = upgrade(at.port, '/v1/s/quiet/_watch'); let ended = false; sock.on('close', () => { ended = true; });
+  let got = ''; sock.on('data', d => { got += d.toString('latin1'); });
+  await wait(1200); await store.close();
+  if (!ended) throw new Error('still open after a second of silence; heard ' + JSON.stringify(got.slice(0, 80)));
+});
+await check('nobody hears of a change whose write was not kept', async () => {
+  const base = memoryDriver(), driver = Object.assign({}, base, { commit: (space, writes, cleared) => { if ([...writes.keys()].some(k => k.startsWith('o:things:'))) throw new Error('disk full'); return base.commit(space, writes, cleared); } });
+  const store = await createStore({ env, driver }), at = await store.listen(0, '127.0.0.1'), heard = [];
+  const ws = new WebSocket('ws://127.0.0.1:' + at.port + '/v1/s/unkept/_watch?feed=2'); ws.onmessage = e => heard.push(String(e.data));
+  await new Promise(r => { ws.onopen = r; });
+  const was = console.error; console.error = () => {};
+  const r = await fetch('http://127.0.0.1:' + at.port + '/v1/s/unkept/things', { method: 'POST', headers: { Authorization: 'Bearer ' + 'k'.repeat(20), 'Content-Type': 'application/json' }, body: '{"data":{}}' });
+  console.error = was;
+  await wait(200); ws.close(); await store.close();
+  if (r.status !== 500) throw new Error('the write answered ' + r.status);
+  if (heard.length) throw new Error('heard ' + JSON.stringify(heard));
+});
+await check('a body that is too big is answered 413, not dropped', async () => {
+  const store = await createStore({ env }), at = await store.listen(0, '127.0.0.1');
+  const r = await fetch('http://127.0.0.1:' + at.port + '/v1/s/big/things', { method: 'POST', headers: { Authorization: 'Bearer ' + 'k'.repeat(20), 'Content-Type': 'application/json' }, body: JSON.stringify({ data: { pad: 'x'.repeat(2 << 20) } }) });
+  await store.close();
+  if (r.status !== 413) throw new Error('answered ' + r.status);
+});
+await check('a second process on the same file is refused, saying why', async () => {
+  const file = path.join(dir, 'one.db'), first = await createStore({ env, db: file });
+  let why = null; try { await createStore({ env, db: file }); } catch (e) { why = e; }
+  await first.close();
+  if (!why || !/in use by another process/.test(why.message)) throw new Error(why ? why.message : 'the second one opened it');
+});
 fs.rmSync(dir, { recursive: true, force: true });
 console.log(failed ? '\n' + failed + ' check(s) failed.' : '\nAll server checks passed.');
 process.exit(failed ? 1 : 0);

@@ -21,9 +21,17 @@ jobs:
       - name: What the Worker keeps has not changed (deployed stores hold data in that shape)
         run: node tests/golden.mjs
       - name: The server on a machine of your own keeps exactly what the Worker keeps
-        run: node tests/golden.mjs --server
+        run: node tests/golden.mjs --server && node tests/golden.mjs --server --sqlite
       - name: The server on a machine of your own, checked as a deployed store (in memory and on SQLite)
         run: node tests/server.mjs
+      - name: The rules run the same on Node, Deno and Bun
+        run: node tests/portable.mjs
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.x
+      - run: deno run --allow-read tests/portable.mjs
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun tests/portable.mjs
       - name: The Worker's limits
         run: node tests/limits.mjs
       - name: The Worker's addresses, identities, listeners and origins

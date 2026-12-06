@@ -1,6 +1,6 @@
 # The store on a machine of your own
 
-`server.mjs` is the same store as the Worker, for a machine you already have: a home server or NAS, a small VPS, Fly.io or Render, or your laptop while you build. It runs the same rules (`core.js`) and answers the same addresses, so a page uses it exactly as it uses the Worker, with `Persistable({ url: 'https://your-host' })`, and `verify.mjs` checks it the same way. It needs Node 22 or later and nothing else: no packages, no build.
+`server.mjs` is the same store as the Worker, for a machine you already have: a home server or NAS, a small VPS, Fly.io or Render, or your laptop while you build. It runs the same rules (`core.js`) and answers the same addresses, so a page uses it exactly as it uses the Worker, with `Persistable({ url: 'https://your-host' })`, and `verify.mjs` checks it the same way. It needs Node 22.13 or later (for its built-in SQLite) and nothing else: no packages, no build.
 
 ```sh
 node server.mjs                                    # in memory: gone when it stops (for trying it out)
@@ -11,8 +11,8 @@ It listens on `127.0.0.1:8787`. Set `PORT`, and `HOST=0.0.0.0` to be reached fro
 
 **HTTPS.** Pages on `https://` cannot reach a store on plain `http://`, and every request carries a secret, so put it behind something that speaks HTTPS: Caddy (`reverse_proxy 127.0.0.1:8787`), a Cloudflare or Tailscale tunnel, or your host's own proxy. The proxy must pass WebSockets through (Caddy does by default).
 
-**Keeping it running.** Any process manager will do: a systemd unit, `pm2`, or your platform's own. Run one process per database file: a process keeps the spaces it has woken in memory, and two on one file would not wait for each other.
+**Keeping it running.** Any process manager will do: a systemd unit, `pm2` (not in cluster mode), or your platform's own. Run one process per database file: a space's requests wait for each other inside one process, so two on one file could tear a space's counts. A second process on a file in use is refused at start. On Fly.io that means one machine with a volume for the file; on Render, a persistent disk (without one the file goes with each deploy).
 
 **Backups.** Everything is in the one file (with its `-wal` beside it while running). `sqlite3 persistable.db ".backup copy.db"` takes a consistent copy while it runs.
 
-**How it differs from the Worker.** Nothing a page can see: `tests/golden.mjs --server` checks that it keeps exactly what the Worker keeps, key for key, and `tests/server.mjs` runs every `verify.mjs` check against it, in memory and on SQLite. What you take on is what Cloudflare would have done: keeping the machine up, HTTPS, backups, and a limit on how fast anyone may send requests (put one in the proxy if the address is public).
+**How it differs from the Worker.** Nothing a page can see: `tests/golden.mjs --server` checks that it keeps exactly what the Worker keeps, key for key, and `tests/server.mjs` runs every `verify.mjs` check against it, in memory and on SQLite. It also does the things Cloudflare does for the Worker without being asked: it lets go of listeners that have gone quiet, tells listeners of a change only once it is kept, and answers a body that is too big instead of dropping it (`tests/server.mjs` checks each). What you take on is the rest of what Cloudflare would have done: keeping the machine up, HTTPS, backups, and a limit on how fast anyone may send requests (put one in the proxy if the address is public).
