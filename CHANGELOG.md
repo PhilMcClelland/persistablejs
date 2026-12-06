@@ -2,7 +2,9 @@
 
 Every file says its version in its first line, and a page can ask the client with `Persistable.version`. A deployed store runs whatever `worker.js` it was deployed with. After pulling a change to `worker.js`, deploy again; copy `persistable.js` again when it changes.
 
-## Unreleased
+## 0.6.0
+
+Tokens signed with your own private key, which the store checks and cannot make. Existing tokens, pages and stores keep working as they are; a Supabase project should re-run `stores/supabase.sql` to get the clearer message.
 
 - Tokens signed with a private key (ES256): the store holds only the public half, `TOKEN_PUBLIC_KEY` (one JWK, or `{"keys": [...]}` to change keys, matched by `kid`), so it can check a token and never make one. `newkey.mjs` makes the pair (the private key into a file only you can read); `token.mjs` and `newtoken.mjs` sign with the private key or, as before, the shared secret, and a store can take both while a site moves over (the same person is the same author either way). The store picks the key by its own settings, never by what the token says, and refuses keys a token brings (`jwk`, `jku`, `x5u`, `x5c`) and a `TOKEN_PUBLIC_KEY` that holds a private key. Worker and `server.mjs`; Supabase checks only the shared secret (its SQL cannot check a signature) and now says so when it is sent a signed token (re-run `stores/supabase.sql`). `tests/es256.mjs`; `verify.mjs` checks ES256 when given `TOKEN_PRIVATE_KEY`.
 - A store that is named and not loaded is refused with the script tag to add (`stores/<name>.js`).
