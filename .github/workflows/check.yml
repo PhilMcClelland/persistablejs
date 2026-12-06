@@ -46,6 +46,8 @@ jobs:
         run: PERSISTABLE_VERIFY_MOCK=sql node verify.mjs --store supabase https://sql.invalid ci-key
         env:
           PERSISTABLE_PG: postgres://postgres@127.0.0.1:5432/postgres
+      - name: Signing in to Google as its client libraries do (each kind of credentials file)
+        run: node tests/google.mjs
       - name: The server keeping its data in a Google Sheet (a stand-in for the API) keeps exactly what the Worker keeps
         run: node tests/golden.mjs --server --sheets
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
