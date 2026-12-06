@@ -1,4 +1,4 @@
-/*! Persistable.js 0.4.1 rules · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
+/*! Persistable.js 0.5.0 rules · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
 /* The rules every Persistable.js store keeps, in one place, written only against the web platform (fetch's Request
    and Response, crypto.subtle, TextEncoder), so the same code runs on Cloudflare Workers, Node 20+, Deno 2 and Bun
    (tests/portable.mjs checks the last three). worker.js puts it on Cloudflare; server.mjs on a machine of your own. What a store is (the shape, who is who,

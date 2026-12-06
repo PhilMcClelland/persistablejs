@@ -15,8 +15,8 @@ Your prototype talks to one small client. Where the data is kept is one option, 
 Start with no backend at all. This keeps the data in the browser tab:
 
 ```html
-<script src="https://cdn.jsdelivr.net/gh/PhilMcClelland/persistablejs@v0.4.1/persistable.js"></script>
-<script src="https://cdn.jsdelivr.net/gh/PhilMcClelland/persistablejs@v0.4.1/stores/session.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/PhilMcClelland/persistablejs@v0.5.0/persistable.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/PhilMcClelland/persistablejs@v0.5.0/stores/session.js"></script>
 <script type="module">
   const db = Persistable({ store: 'session' });
   const votes = db.collection('votes');
