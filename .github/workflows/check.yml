@@ -20,6 +20,10 @@ jobs:
         run: node tests/stores.mjs
       - name: What the Worker keeps has not changed (deployed stores hold data in that shape)
         run: node tests/golden.mjs
+      - name: The server on a machine of your own keeps exactly what the Worker keeps
+        run: node tests/golden.mjs --server
+      - name: The server on a machine of your own, checked as a deployed store (in memory and on SQLite)
+        run: node tests/server.mjs
       - name: The Worker's limits
         run: node tests/limits.mjs
       - name: The Worker's addresses, identities, listeners and origins

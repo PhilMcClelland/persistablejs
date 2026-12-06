@@ -46,10 +46,11 @@ Working with an agent? Tell it "Add github.com/PhilMcClelland/persistablejs to t
 | --- | --- | --- |
 | Cloudflare Worker (the default) | Most of the time. Changes are pushed live, and a key in the link keeps data among the people you send it to. | [SETUP.md](SETUP.md) |
 | Supabase | You already have a project, or want the data in Postgres. | [stores/SUPABASE.md](stores/SUPABASE.md) |
+| A machine of your own | You would rather not use Cloudflare or Supabase: a NAS, a VPS, Fly.io, or your laptop. Same as the Worker, kept in a SQLite file. | [docs/server.md](docs/server.md) |
 | Browser session | You are starting out, or the demo should send nothing anywhere. | None |
 | Your own | Your data belongs somewhere else. | [docs/stores.md](docs/stores.md) |
 
-The Worker and Supabase keep the same rules and limits, and [`verify.mjs`](verify.mjs) checks either against them. The session store has one person and the browser's own limits. [docs/stores.md](docs/stores.md) says where they differ.
+The Worker, the server and Supabase keep the same rules and limits, and [`verify.mjs`](verify.mjs) checks each against them; the Worker and the server run the very same rules file, `core.js`. The session store has one person and the browser's own limits. [docs/stores.md](docs/stores.md) says where they differ.
 
 ## The one rule
 

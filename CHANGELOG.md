@@ -5,6 +5,7 @@ Every file says its version in its first line, and a page can ask the client wit
 ## Unreleased
 
 - The store's rules moved out of `worker.js` into `core.js`, written only against the web platform, so the same rules can run on other hosts; `worker.js` is now Cloudflare's part (the Durable Object, its storage and WebSockets) and imports it, and wrangler bundles the two. Nothing a page or a deployed store can see changes: `tests/golden.mjs` records exactly what the Worker keeps (each space's name, every key and value, every answer) and the split keeps it byte for byte.
+- `server.mjs`: the store on a machine of your own (a NAS, a VPS, Fly.io, a laptop), for Node 22 with no packages: the same rules (`core.js`), the same addresses and WebSockets, kept in memory or in one SQLite file. `docs/server.md` says how to run it. `tests/golden.mjs --server` checks it keeps exactly what the Worker keeps, and `tests/server.mjs` runs every `verify.mjs` check against it and checks that a space's requests never overlap.
 
 ## 0.4.1
 

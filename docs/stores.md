@@ -27,19 +27,19 @@ This is the contract. A page written against it runs unchanged on every store, a
 
 The session store is left out of the table: it keeps one tab's objects in `sessionStorage`, for starting before there is a backend or for a demo. One person, so no rule to enforce and nothing shared.
 
-| | Worker | Supabase |
-| --- | --- | --- |
-| Where the data is | Your Cloudflare account | Your Postgres |
-| Setup | One deploy | A project, a setting and one SQL file |
-| A person is | A secret the browser makes up | An anonymous sign-in (with a token, none) |
-| Changes arrive | Pushed, at once, with the object | Pushed, at once; the client fetches the object |
-| Link keys | Yes | Yes |
-| Tokens from your own site | Yes | Yes |
-| The owner's way in | `ADMIN_SECRET`, or an owner's token | An owner's token, or the SQL editor |
-| Closing it to other websites | `ALLOW_ORIGINS` | Not available |
-| How many spaces | No limit | 200000 objects and 200 MB in all |
-| Writes in a minute | No limit | 10 MB a person; past 100 MB in all, only light writers go on |
-| Text it will not keep | None | A NUL character, or half of an emoji (a lone surrogate) |
+| | Worker | Supabase | Your own machine (`server.mjs`) |
+| --- | --- | --- | --- |
+| Where the data is | Your Cloudflare account | Your Postgres | A SQLite file on it |
+| Setup | One deploy | A project, a setting and one SQL file | `node server.mjs`, behind HTTPS |
+| A person is | A secret the browser makes up | An anonymous sign-in (with a token, none) | As the Worker |
+| Changes arrive | Pushed, at once, with the object | Pushed, at once; the client fetches the object | As the Worker |
+| Link keys | Yes | Yes | Yes |
+| Tokens from your own site | Yes | Yes | Yes |
+| The owner's way in | `ADMIN_SECRET`, or an owner's token | An owner's token, or the SQL editor | As the Worker |
+| Closing it to other websites | `ALLOW_ORIGINS` | Not available | `ALLOW_ORIGINS` |
+| How many spaces | No limit | 200000 objects and 200 MB in all | The disk's |
+| Writes in a minute | No limit | 10 MB a person; past 100 MB in all, only light writers go on | No limit (put one in the proxy) |
+| Text it will not keep | None | A NUL character, or half of an emoji (a lone surrogate) | None |
 
 Where a store cannot push (Supabase with Realtime off or out of connections), the client asks every few seconds instead: each change to a collection then costs one full read of it while someone subscribes, and arrives a few seconds late. That is the whole difference a page can notice.
 

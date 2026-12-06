@@ -1,0 +1,18 @@
+# The store on a machine of your own
+
+`server.mjs` is the same store as the Worker, for a machine you already have: a home server or NAS, a small VPS, Fly.io or Render, or your laptop while you build. It runs the same rules (`core.js`) and answers the same addresses, so a page uses it exactly as it uses the Worker, with `Persistable({ url: 'https://your-host' })`, and `verify.mjs` checks it the same way. It needs Node 22 or later and nothing else: no packages, no build.
+
+```sh
+node server.mjs                                    # in memory: gone when it stops (for trying it out)
+PERSISTABLE_DB=./persistable.db node server.mjs    # kept in one SQLite file
+```
+
+It listens on `127.0.0.1:8787`. Set `PORT`, and `HOST=0.0.0.0` to be reached from other machines. `TOKEN_SECRET`, `ADMIN_SECRET` and `ALLOW_ORIGINS` work as on the Worker (`SETUP.md`, `docs/access.md`); keep them in an env file and load it (`set -a; . ./.env; set +a`), never on the command line.
+
+**HTTPS.** Pages on `https://` cannot reach a store on plain `http://`, and every request carries a secret, so put it behind something that speaks HTTPS: Caddy (`reverse_proxy 127.0.0.1:8787`), a Cloudflare or Tailscale tunnel, or your host's own proxy. The proxy must pass WebSockets through (Caddy does by default).
+
+**Keeping it running.** Any process manager will do: a systemd unit, `pm2`, or your platform's own. Run one process per database file: a process keeps the spaces it has woken in memory, and two on one file would not wait for each other.
+
+**Backups.** Everything is in the one file (with its `-wal` beside it while running). `sqlite3 persistable.db ".backup copy.db"` takes a consistent copy while it runs.
+
+**How it differs from the Worker.** Nothing a page can see: `tests/golden.mjs --server` checks that it keeps exactly what the Worker keeps, key for key, and `tests/server.mjs` runs every `verify.mjs` check against it, in memory and on SQLite. What you take on is what Cloudflare would have done: keeping the machine up, HTTPS, backups, and a limit on how fast anyone may send requests (put one in the proxy if the address is public).

@@ -3,6 +3,8 @@
 // a change to how a space is named, how its keys are laid out or how `owner` is worked out would leave existing objects
 // unreachable or authorless, and no other test would notice, since they all start from empty spaces.
 //   node tests/golden.mjs            check against tests/golden.json
+//   node tests/golden.mjs --server   the same run on server.mjs (in memory), against the same record: it must keep
+//                                    exactly what the Worker keeps
 //   node tests/golden.mjs --write    record it again (only for a change that is meant to alter what is kept)
 import fs from 'node:fs'; import path from 'node:path'; import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url)), file = path.join(here, 'golden.json');
@@ -14,7 +16,10 @@ const c = globalThis.crypto;
 Object.defineProperty(c, 'randomUUID', { value: () => '00000000-0000-4000-8000-' + String(++n).padStart(12, '0'), configurable: true });
 Object.defineProperty(c, 'getRandomValues', { value: a => { for (let i = 0; i < a.length; i++) a[i] = (i * 31 + n * 7 + 3) & 255; n++; return a; }, configurable: true });
 
-const mock = await import('./mock.mjs'), fetch = mock.default, env = mock.env;
+const onServer = process.argv.includes('--server');
+const mock = onServer ? null : await import('./mock.mjs'), env = onServer ? {} : mock.env;
+const server = onServer ? await (await import('../server.mjs')).createStore({ env, db: undefined }) : null;
+const fetch = onServer ? (url, init) => server.fetch(new Request(url, init)) : mock.default;
 const { token } = await import('../token.mjs');
 env.ADMIN_SECRET = 'golden-admin-secret-' + 'a'.repeat(20);
 env.TOKEN_SECRET = 'golden-token-secret-' + 'b'.repeat(20);
@@ -63,6 +68,7 @@ await call('owner removes it', 'DELETE', 'golden-gone?all=1', { secret: env.ADMI
 
 const spaces = {};
 for (const name of ['golden', 'golden\n' + (await circleName(key)), 'golden-site\ntoken', 'golden-empty', 'golden-gone']) {
+  if (onServer) { spaces[name] = server.dump(name); continue; }
   const s = env.SPACES.get(env.SPACES.idFromName(name)), out = {};
   for (const k of s.store.keys()) out[k] = await s.store.get(k);
   spaces[name] = out;
@@ -72,9 +78,10 @@ async function circleName(k) {
   return [...new Uint8Array(d).slice(0, 20)].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 const now = JSON.stringify({ answers: log, spaces }, null, 1) + '\n';
-if (process.argv.includes('--write')) { fs.writeFileSync(file, now); console.log('recorded ' + path.relative(process.cwd(), file)); process.exit(0); }
+if (process.argv.includes('--write')) {
+  if (onServer) { console.log('record with the Worker, not --server'); process.exit(2); } fs.writeFileSync(file, now); console.log('recorded ' + path.relative(process.cwd(), file)); process.exit(0); }
 const was = fs.readFileSync(file, 'utf8');
-if (was === now) { console.log('  ok   the Worker keeps exactly what it kept (' + log.length + ' answers, ' + Object.keys(spaces).length + ' spaces)\n\nAll golden checks passed.'); process.exit(0); }
+if (was === now) { console.log('  ok   ' + (onServer ? 'server.mjs keeps exactly what the Worker keeps' : 'the Worker keeps exactly what it kept') + ' (' + log.length + ' answers, ' + Object.keys(spaces).length + ' spaces)\n\nAll golden checks passed.'); process.exit(0); }
 const a = was.split('\n'), b = now.split('\n'); let i = 0; while (i < a.length && a[i] === b[i]) i++;
 console.log('  FAIL what the Worker keeps has changed, from line ' + (i + 1) + ' of tests/golden.json:\n       was: ' + (a[i] || '').trim() + '\n       now: ' + (b[i] || '').trim());
 process.exit(1);

@@ -24,7 +24,7 @@ await step('every file says which version it is, and it is the one the changelog
   const root = path.join(here, '..'), first = f => fs.readFileSync(path.join(root, f), 'utf8').split('\n')[0];
   const latest = (/^## (\d+\.\d+\.\d+)/m.exec(fs.readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8')) || [])[1];
   if (!latest) throw new Error('the changelog has no version heading');
-  for (const f of ['persistable.js', 'worker.js', 'core.js', 'stores/supabase.js', 'stores/session.js', 'stores/supabase.sql']) if (!first(f).includes('Persistable.js ' + latest + ' ')) throw new Error(f + ' does not say ' + latest + ' in its first line: ' + first(f).slice(0, 60));
+  for (const f of ['persistable.js', 'worker.js', 'core.js', 'server.mjs', 'stores/supabase.js', 'stores/session.js', 'stores/supabase.sql']) if (!first(f).includes('Persistable.js ' + latest + ' ')) throw new Error(f + ' does not say ' + latest + ' in its first line: ' + first(f).slice(0, 60));
   eq(Persistable.version, latest, 'Persistable.version');
 });
 await step('with no store named, the Worker is used, and it wants a url', async () => { let why = null; try { Persistable({}); } catch (e) { why = e.message; } if (!/url is required/.test(why || '')) throw new Error('got: ' + why); });
