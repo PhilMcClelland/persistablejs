@@ -7,6 +7,10 @@ import crypto from 'node:crypto';
 const here = path.dirname(fileURLToPath(import.meta.url)), root = path.join(here, '..');
 const { createStore } = await import(path.join(root, 'server.mjs'));
 const env = { TOKEN_SECRET: crypto.randomBytes(24).toString('hex'), ADMIN_SECRET: crypto.randomBytes(16).toString('hex') };
+/* and a key pair, so verify.mjs checks tokens signed with a private key too */
+const { privateKey: esPriv } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' }), esJwk = esPriv.export({ format: 'jwk' });
+env.TOKEN_PUBLIC_KEY = JSON.stringify({ kty: 'EC', crv: 'P-256', x: esJwk.x, y: esJwk.y });
+const TOKEN_PRIVATE_KEY = JSON.stringify({ kty: 'EC', crv: 'P-256', x: esJwk.x, y: esJwk.y, d: esJwk.d });
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'persistable-server-'));
 const PG = process.env.PERSISTABLE_PG, run = Date.now().toString(36);
 const where = name => [['in memory', undefined], ['on a SQLite file', path.join(dir, name)]].concat(PG ? [['in Postgres', PG]] : []);
@@ -14,7 +18,7 @@ let failed = 0;
 for (const [what, db] of where('store.db')) {
   const store = await createStore({ env, db }), at = await store.listen(0, '127.0.0.1');
   const out = await new Promise(done => {
-    const p = spawn(process.execPath, [path.join(root, 'verify.mjs'), 'http://127.0.0.1:' + at.port], { env: Object.assign({}, process.env, { TOKEN_SECRET: env.TOKEN_SECRET }), stdio: ['ignore', 'pipe', 'pipe'] });
+    const p = spawn(process.execPath, [path.join(root, 'verify.mjs'), 'http://127.0.0.1:' + at.port], { env: Object.assign({}, process.env, { TOKEN_SECRET: env.TOKEN_SECRET, TOKEN_PRIVATE_KEY }), stdio: ['ignore', 'pipe', 'pipe'] });
     let text = ''; p.stdout.on('data', d => { text += d; }); p.stderr.on('data', d => { text += d; });
     p.on('close', code => done({ code, text }));
   });

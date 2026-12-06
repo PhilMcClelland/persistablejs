@@ -239,8 +239,10 @@ begin
   v_parts := string_to_array(coalesce(p_token, ''), '.');
   if length(coalesce(p_token, '')) > 2000 or coalesce(array_length(v_parts, 1), 0) <> 3 then perform public.persistable_no(401, 'that is not a token this store signed'); end if;
   v_head := public.persistable_unbase64(v_parts[1]); v_body := public.persistable_unbase64(v_parts[2]); v_mark := public.persistable_unbase64(v_parts[3]);
-  if v_head is null or v_body is null or v_mark is null or length(v_mark) <> 32 then perform public.persistable_no(401, 'that is not a token this store signed'); end if;
   begin v_said := convert_from(v_head, 'UTF8')::json; exception when others then v_said := null; end;
+  -- Postgres can make an HMAC and cannot check an ECDSA signature: a token signed with a private key is told so
+  if json_typeof(v_said) = 'object' and v_said->>'alg' = 'ES256' then perform public.persistable_no(401, 'this store checks only tokens signed with its token secret (HS256), not with a private key (ES256)'); end if;
+  if v_head is null or v_body is null or v_mark is null or length(v_mark) <> 32 then perform public.persistable_no(401, 'that is not a token this store signed'); end if;
   if v_said is null or json_typeof(v_said) <> 'object' or json_typeof(v_said->'alg') is distinct from 'string' or v_said->>'alg' <> 'HS256' then perform public.persistable_no(401, 'that is not a token this store signed'); end if;
   -- compared as hashes of the two, so how long the comparison takes says nothing about the right mark
   if sha256(extensions.hmac(convert_to(v_parts[1] || '.' || v_parts[2], 'UTF8'), convert_to(v_secret, 'UTF8'), 'sha256')) <> sha256(v_mark) then

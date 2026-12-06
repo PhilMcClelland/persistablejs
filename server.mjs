@@ -11,7 +11,7 @@
    PERSISTABLE_WRITES (the most a client may send in writes in a minute, in MB; 10 unless set, 0 for no limit),
    TRUST_PROXY (how many proxies in front of it add to X-Forwarded-For, so a client is told apart by the address the
    nearest one of them saw and not by the proxy's: 1 behind Caddy or on Cloud Run's own address, 2 behind Google's load
-   balancer), and the Worker's own TOKEN_SECRET, ADMIN_SECRET and ALLOW_ORIGINS (worker.js's
+   balancer), and the Worker's own TOKEN_PUBLIC_KEY, TOKEN_SECRET, ADMIN_SECRET and ALLOW_ORIGINS (worker.js's
    header says what each does). Put it behind something that speaks HTTPS (Caddy, a tunnel, your host's proxy): pages
    on https:// cannot reach a store on plain http://, and secrets ride on every request.
 

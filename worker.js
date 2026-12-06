@@ -27,9 +27,11 @@
    Read keys (?r=, read-only access to a keyed space) were removed in 0.3.0. An address carrying r= is refused, not
    ignored: ignored, a page still using one would land in the open space anyone can write to.
 
-   Vouched for by the page's own site. Set TOKEN_SECRET (`npx wrangler@4 secret put TOKEN_SECRET`, 32 characters or
-   more, random) and give the same value to the server of a site that already knows who its visitors are. That server
-   signs a token for each visitor it has let in: a JWT, HS256 and nothing else, saying
+   Vouched for by the page's own site. Set TOKEN_PUBLIC_KEY (`npx wrangler@4 secret put TOKEN_PUBLIC_KEY`): the public
+   half of a P-256 key pair (newkey.mjs makes one), as a JWK or {"keys": [...]}, and give the private key to the server
+   of a site that already knows who its visitors are; or set TOKEN_SECRET (32 characters or more, random) and give the
+   same value to that server. That server signs a token for each visitor it has let in: a JWT, ES256 checked with
+   TOKEN_PUBLIC_KEY or HS256 checked with TOKEN_SECRET, and nothing else (core.js, readToken), saying
      { space, sub, exp }        which space, who the person is there, and when the token runs out (an hour at most)
      iat                        when it was made. Not read here; the client times the token by it. Send it.
      read: true                 optional: this person may read and listen, nothing else
@@ -40,7 +42,7 @@
    as it does with no key: only whoever created an object changes its `data` or deletes it. There is no list of
    tokens and no way to take one back; a token stops working when it runs out, which is why it cannot last long.
    `token` is the store's word on every address: one that is not a token is refused, not ignored.
-   token.mjs in this repository makes them. Without TOKEN_SECRET set, every token is refused.
+   token.mjs in this repository makes them. With neither set, every token is refused.
 
    The owner. Set ADMIN_SECRET (`npx wrangler@4 secret put ADMIN_SECRET`, 24 characters or more) and send it as the
    Bearer token: that caller may read, change and delete anything in the space an address reaches, list its
@@ -74,7 +76,7 @@
    no address (404): an address that lost its last part on the way must not come to mean something wider. A method
    an address does not take is answered 405.
 
-   Settings (optional): TOKEN_SECRET and ADMIN_SECRET, above. ALLOW_ORIGINS, a comma-separated list of page origins that may use this store. Without it
+   Settings (optional): TOKEN_PUBLIC_KEY, TOKEN_SECRET and ADMIN_SECRET, above. ALLOW_ORIGINS, a comma-separated list of page origins that may use this store. Without it
    any page may. With it, a page on this machine (http://localhost:8000) is turned away like any other until its
    origin is listed, and so is a page opened from a file, which says its origin is `null`. In wrangler.jsonc "vars",
    or as a secret. */

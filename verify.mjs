@@ -185,5 +185,33 @@ else {
   });
   await step('the owner\'s token removes the space', async () => { await things(fay).create({ label: 'to remove' }); await fay.collection('other').create({}); const status = await wide(await token(SECRET, { space, owner: true })); if ((status !== 204 && status !== 200) || (await things(fay).list()).length || (await fay.collection('other').list()).length) throw new Error('status ' + status); });
 }
+// tokens signed with a private key (ES256): the store has the public half, TOKEN_PUBLIC_KEY. Checked in full when the
+// private key is in the environment as TOKEN_PRIVATE_KEY (the JSON newkey.mjs wrote). Supabase checks only HS256 and
+// says so, which is checked with a key made up here.
+if (mock && worker) {
+  const p = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']), j = await crypto.subtle.exportKey('jwk', p.privateKey);
+  process.env.TOKEN_PRIVATE_KEY = JSON.stringify({ kty: 'EC', crv: 'P-256', x: j.x, y: j.y, d: j.d, kid: 'verify' });
+  stand.env.TOKEN_PUBLIC_KEY = JSON.stringify({ kty: 'EC', crv: 'P-256', x: j.x, y: j.y, kid: 'verify' });
+}
+const someKey = async () => { const p = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign']), j = await crypto.subtle.exportKey('jwk', p.privateKey); return { kty: 'EC', crv: 'P-256', x: j.x, y: j.y, d: j.d }; };
+if (!worker) {
+  await step('a token signed with a private key is refused, saying the store checks only its token secret', async () => {
+    const r = await rpc('list', { space, token: await token(await someKey(), { space, person: 'nobody' }), collection: 'things' }), said = await r.json().catch(() => ({}));
+    if (r.status !== 401 || !/HS256/.test(said.message || '')) throw new Error(r.status + ' ' + JSON.stringify(said).slice(0, 200));
+  });
+} else {
+  await step('a token signed with a key the store does not have is refused', async () => { const status = await sendToken(await token(await someKey(), { space, person: 'nobody' })); if (status !== 401 && status !== 403) throw new Error('expected 401 (or 403 from a store that takes no tokens), got ' + status); });
+  const PRIVATE = process.env.TOKEN_PRIVATE_KEY;
+  if (!PRIVATE) console.log('  --   tokens signed with a private key not checked further: to check them, put the private key (newkey.mjs) in the environment as TOKEN_PRIVATE_KEY');
+  else {
+    const signed = (who, more) => ctx.Persistable({ url, fetch, WebSocket: null, token: () => token(PRIVATE, Object.assign({ space: space + '-es', person: who }, more)) });
+    await step('a person with a token signed by the site\'s private key writes, and another reads it', async () => {
+      const one = signed('gus'), two = signed('hal'), x = await one.collection('things').create({ via: 'es256' });
+      const seen = await two.collection('things').list(); if (!seen.some(o => o.id === x.id)) throw new Error('the other person does not see it');
+      await refuses('another person changing it', 403, () => two.collection('things').update(x.id, { via: 'changed' }));
+    });
+    await step('a token signed with the private key that only reads changes nothing', async () => { await refuses('a reader writing', 403, () => signed('ivy', { read: true }).collection('things').create({})); });
+  }
+}
 console.log(failed ? '\n' + failed + ' check(s) failed. See ' + (worker ? 'SETUP.md' : 'stores/SUPABASE.md') + '.' : '\nAll checks passed.');
 process.exit(failed ? 1 : 0);

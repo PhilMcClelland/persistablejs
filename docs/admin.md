@@ -17,7 +17,8 @@ The owner reaches a keyed space the way anyone does, with `?k=<key>` on the addr
 A space reached by token ([access.md](access.md), "A token from your own site") is reached only by token, the owner included: `ADMIN_SECRET` without one arrives at the open space of the same name. Make the owner's token with `newtoken.mjs`, which reads `TOKEN_SECRET` from the environment, and put it on the address. It is good for ten minutes and for that one space:
 
 ```sh
-# TOKEN_SECRET comes from the env file SETUP.md step 7 made, never typed into the command:  set -a; . ./.env.token; set +a
+# the private key comes from the file SETUP.md step 7 made, never typed into the command:  export TOKEN_PRIVATE_KEY="$(cat .env.token-key)"
+# (or TOKEN_SECRET, for a store that takes a shared secret:  set -a; . ./.env.token; set +a)
 T=$(node newtoken.mjs --space review/acme --owner)
 SPACE=review%2Facme                                         # the same space, URL-encoded
 curl "$S/v1/s/$SPACE/_collections?token=$T"                     # which collections are there

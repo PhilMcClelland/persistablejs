@@ -58,7 +58,9 @@ jobs:
         run: node tests/circle.mjs
       - name: Tokens from a site
         run: node tests/token.mjs
+      - name: Tokens signed with a private key (ES256), and every way one can be wrong
+        run: node tests/es256.mjs
       - name: The client
         run: node tests/client.mjs
       - name: The files parse
-        run: node --check worker.js && node --check persistable.js && node --check verify.mjs && node --check token.mjs && node --check newtoken.mjs && node --check stores/supabase.js && node --check stores/session.js
+        run: node --check worker.js && node --check persistable.js && node --check verify.mjs && node --check token.mjs && node --check newtoken.mjs && node --check newkey.mjs && node --check stores/supabase.js && node --check stores/session.js

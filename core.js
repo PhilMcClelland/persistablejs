@@ -61,18 +61,58 @@ const unjson = bytes => { try { return JSON.parse(new TextDecoder('utf-8', { fat
    Only HS256 is read. The header's word for the algorithm is checked and never followed: a token that names another
    ("none", or a public-key one) is refused, not verified some other way. The signature is checked before a word of
    the payload is believed, by the platform's own comparison, which takes the same time for a near miss as a wild one. */
+/* The site's public key, for tokens it signs with ES256: TOKEN_PUBLIC_KEY, one JWK or a set of them ({"keys": [...]},
+   for changing keys), as JWKS publishes them. Only P-256 public keys; one holding its private part ("d") is refused,
+   since a store that holds the private key could be made to sign tokens. Read once for each value set. */
+const publicKeys = new Map();
+async function siteKeys(raw) {
+  if (publicKeys.has(raw)) return publicKeys.get(raw);
+  let given = null; try { given = JSON.parse(raw); } catch (_) { /* below */ }
+  const list = plain(given) && Array.isArray(given.keys) ? given.keys : plain(given) ? [given] : null;
+  const problem = !list || !list.length ? 'TOKEN_PUBLIC_KEY is a JWK, or {"keys": [...]}, as JSON'
+    : list.some(k => !plain(k) || 'd' in k) ? 'TOKEN_PUBLIC_KEY holds a private key: give the store only the public half'
+    : list.some(k => k.kty !== 'EC' || k.crv !== 'P-256' || typeof k.x !== 'string' || typeof k.y !== 'string' || ('alg' in k && k.alg !== 'ES256') || ('use' in k && k.use !== 'sig')) ? 'TOKEN_PUBLIC_KEY is for ES256: kty EC, crv P-256'
+    : list.length > 1 && list.some(k => typeof k.kid !== 'string' || !k.kid) ? 'with more than one key in TOKEN_PUBLIC_KEY, each has a kid'
+    : null;
+  let out;
+  if (problem) out = { problem };
+  else {
+    try { out = { keys: await Promise.all(list.map(async k => ({ kid: typeof k.kid === 'string' ? k.kid : null, key: await crypto.subtle.importKey('jwk', { kty: 'EC', crv: 'P-256', x: k.x, y: k.y }, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']) }))) }; }
+    catch (_) { out = { problem: 'TOKEN_PUBLIC_KEY is not a P-256 public key' }; }
+  }
+  publicKeys.set(raw, out);
+  return out;
+}
 export async function readToken(token, env, space) {
   const secret = env && typeof env.TOKEN_SECRET === 'string' ? env.TOKEN_SECRET : '';
-  if (secret.length < 32) return { status: 403, message: 'this store takes no tokens' };
+  const pub = env && typeof env.TOKEN_PUBLIC_KEY === 'string' && env.TOKEN_PUBLIC_KEY.trim() ? env.TOKEN_PUBLIC_KEY : '';
+  if (secret.length < 32 && !pub) return { status: 403, message: 'this store takes no tokens' };
   const bad = { status: 401, message: 'that is not a token this store signed' };
   const parts = String(token).split('.');
   if (token.length > MAX_TOKEN || parts.length !== 3) return bad;
   const head = unbase64(parts[0]), body = unbase64(parts[1]), mark = unbase64(parts[2]);
-  if (!head || !body || !mark || mark.length !== 32) return bad;
+  if (!head || !body || !mark) return bad;
   const said = unjson(head);
-  if (!plain(said) || said.alg !== 'HS256') return bad;
-  const text = new TextEncoder(), key = await crypto.subtle.importKey('raw', text.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
-  if (!(await crypto.subtle.verify('HMAC', key, mark, text.encode(parts[0] + '.' + parts[1])))) return bad;
+  if (!plain(said)) return bad;
+  /* a token never brings the key it is checked with, nor rules the store would have to know */
+  if (['jwk', 'jku', 'x5u', 'x5c', 'crit'].some(k => k in said)) return bad;
+  const text = new TextEncoder(), signed = text.encode(parts[0] + '.' + parts[1]);
+  /* Which key checks a token is the store's setting, and the token only says which of them it was made with: HS256 is
+     checked with TOKEN_SECRET and nothing else, ES256 with TOKEN_PUBLIC_KEY and nothing else. (A store that let the
+     token choose could be handed an HS256 token made with the public key as its secret.) */
+  if (said.alg === 'HS256') {
+    if (secret.length < 32 || mark.length !== 32) return bad;
+    const key = await crypto.subtle.importKey('raw', text.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
+    if (!(await crypto.subtle.verify('HMAC', key, mark, signed))) return bad;
+  } else if (said.alg === 'ES256') {
+    if (!pub || mark.length !== 64) return bad;   // r and s, 32 bytes each, as JWS has them (not DER)
+    const site = await siteKeys(pub);
+    if (site.problem) return { status: 500, message: site.problem };
+    const kid = typeof said.kid === 'string' ? said.kid : null;
+    if ('kid' in said && kid === null) return bad;
+    const one = site.keys.length === 1 && (kid === null || site.keys[0].kid === null || site.keys[0].kid === kid) ? site.keys[0] : kid === null ? null : site.keys.find(k => k.kid === kid);
+    if (!one || !(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, one.key, mark, signed))) return bad;
+  } else return bad;
   const claim = unjson(body), now = Date.now() / 1000;
   if (!plain(claim)) return bad;
   if (typeof claim.exp !== 'number' || !Number.isFinite(claim.exp)) return { status: 401, message: 'a token says when it runs out (exp)' };

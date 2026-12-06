@@ -34,8 +34,10 @@ function told(token, space) {
   if (String(token).length > 2000 || parts.length !== 3) bad();
   const un = t => /^[A-Za-z0-9_-]+$/.test(t) && t.length % 4 !== 1 ? Buffer.from(t, 'base64url') : null, json = b => { try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(b)); } catch (_) { return null; } };
   const head = un(parts[0]), body = un(parts[1]), mark = un(parts[2]);
+  const said = head && json(head);
+  if (plain(said) && said.alg === 'ES256') no(401, 'this store checks only tokens signed with its token secret (HS256), not with a private key (ES256)');
   if (!head || !body || !mark || mark.length !== 32) bad();
-  const said = json(head); if (!plain(said) || said.alg !== 'HS256') bad();
+  if (!plain(said) || said.alg !== 'HS256') bad();
   if (!crypto.timingSafeEqual(crypto.createHmac('sha256', secret).update(parts[0] + '.' + parts[1]).digest(), mark)) bad();
   const c = json(body), now = Date.now() / 1000; if (!plain(c)) bad();
   if (typeof c.exp !== 'number' || !Number.isFinite(c.exp)) no(401, 'a token says when it runs out (exp)');

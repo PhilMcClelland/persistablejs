@@ -38,7 +38,7 @@ You need a Supabase project (the free tier is enough) and permission to change i
 
 ## Tokens
 
-Only for a page whose own site hands its visitors tokens ([docs/access.md](../docs/access.md#a-token-from-your-own-site)). Keep the secret in an env file that git ignores (`TOKEN_SECRET=...`, 32 characters or more, `chmod 600`), and set it from there, so it never appears in a command or the shell's history:
+Only for a page whose own site hands its visitors tokens ([docs/access.md](../docs/access.md#a-token-from-your-own-site)). Supabase checks tokens signed with a shared secret (HS256) only: Postgres can make an HMAC and cannot check a signature, so a token signed with a private key (ES256, which the Worker and `server.mjs` take) is refused here, saying so. Sign with the secret: `token.mjs` takes it in place of a key. Keep the secret in an env file that git ignores (`TOKEN_SECRET=...`, 32 characters or more, `chmod 600`), and set it from there, so it never appears in a command or the shell's history:
 
 ```sh
 set -a; . ./token.env; set +a

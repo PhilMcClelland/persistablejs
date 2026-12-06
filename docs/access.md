@@ -20,7 +20,11 @@ A key keeps strangers out; it does not make the data private. Anyone given the l
 
 Use it when one prototype goes in front of several audiences who should not see each other's data, or when the people using it should appear under the names your site already has for them.
 
-**Once, for the store.** Make a random secret of 32 characters or more (`openssl rand -hex 32`), keep it in an env file that git ignores, and set it on the store: on the Worker with `npx wrangler@4 secret put TOKEN_SECRET`, or on Supabase as in [stores/SUPABASE.md](../stores/SUPABASE.md#tokens), which keeps it out of the command. Give the same value to your site's server as a secret of its own. Make it a new one, used for nothing else: not a secret your site already signs other things with. A store with no `TOKEN_SECRET` refuses every token.
+**Once, for the store.** Make a key pair: `node newkey.mjs .env.token-key` writes the private key to that file (only you can read it; git ignores `.env.*`) and prints the public half. Set the public half on the store as `TOKEN_PUBLIC_KEY` (on the Worker, `node newkey.mjs .env.token-key | npx wrangler@4 secret put TOKEN_PUBLIC_KEY` does both at once), and give your site's server the private key, the file's contents, as a secret of its own, `TOKEN_PRIVATE_KEY`. The store can then check a token and never make one: a leak of the store's settings lets nobody in. This is ES256, the standard JWT signature, so any JWT library can make the tokens too.
+
+The other way is a shared secret (HS256), and it is the only way on Supabase, whose SQL can check an HMAC and not a signature: make a random secret of 32 characters or more (`openssl rand -hex 32`), keep it in an env file that git ignores, and set it on the store as `TOKEN_SECRET` (on the Worker with `npx wrangler@4 secret put TOKEN_SECRET`, on Supabase as in [stores/SUPABASE.md](../stores/SUPABASE.md#tokens)), and give the same value to your site's server. Make it a new one, used for nothing else. A store can take both at once, which is how a site moves from one to the other: the same `person` is the same author either way. A store with neither refuses every token.
+
+**Changing keys.** Make a new pair, set `TOKEN_PUBLIC_KEY` to both public keys as `{"keys": [old, new]}`, move your server to the new private key, and once the last old token has run out (an hour at most), set it to the new one alone. Each key carries a `kid`, and each token says which key made it.
 
 **On your server.** Add one address that answers with a token, after your own check that the visitor is let in. Copy [`token.mjs`](../token.mjs) next to your server's code; it is one ES module that runs in a Cloudflare Worker and in Node 20 or later, imports nothing, and reads no arguments or environment, so it can be bundled:
 
@@ -30,7 +34,7 @@ import { tokenResponse } from './token.mjs';
 // inside your request handler, for GET /api/token
 const visitor = await whoIsThis(request);          // your own check: a session cookie, say
 if (!visitor) return new Response('sign in first', { status: 401 });
-return tokenResponse(env.TOKEN_SECRET, {
+return tokenResponse(env.TOKEN_PRIVATE_KEY, {      // or env.TOKEN_SECRET
   space: 'review/' + visitor.groupId,              // which set of data
   person: visitor.id,                              // who this one visitor is
   name: visitor.name                               // optional: a name to show
@@ -64,13 +68,13 @@ The client asks for a token when it first needs one and again shortly before eac
 **What it does not.**
 
 - It cannot tell whether your server put the right space in a token. The store checks that the token is yours, not that it is right: a mistake there puts a visitor in another audience's data.
-- Whoever holds `TOKEN_SECRET` can make a token for any space in the store. Keep it where you keep other server secrets. Sites that should not be able to reach each other's data need a store each.
+- Whoever holds the private key (or `TOKEN_SECRET`) can make a token for any space in the store. Keep it where you keep other server secrets. Sites that should not be able to reach each other's data need a store each.
 - The data is no more private than before. A token keeps other audiences and strangers out; everyone let into a space reads all of it.
 - Limits are still per space and per store, not per audience you care about more.
 
 **Rules for your token address.** Check the visitor first, every time. Answer only to your own pages (same site; no `Access-Control-Allow-Origin`). Never let any cache keep the answer: `tokenResponse` sets `Cache-Control: no-store, private`, and if you build the answer another way, set it yourself, or one visitor's token is served to the next.
 
-**From another language.** A token is a JWT signed with HS256 and your `TOKEN_SECRET`, with the claims `space`, `sub` (the person), `exp` (seconds since 1970, at most an hour ahead), `iat` (when it was made), and optionally `name`, `read` and `owner`. Any JWT library makes one. The store does not need `iat`, but send it: the page uses it to know how long the token is good for without trusting the visitor's clock. The store reads HS256 only.
+**From another language.** A token is a JWT signed with ES256 and your private key (with the key's `kid` in its header), or with HS256 and your `TOKEN_SECRET`, with the claims `space`, `sub` (the person), `exp` (seconds since 1970, at most an hour ahead), `iat` (when it was made), and optionally `name`, `read` and `owner`. Any JWT library makes one. The store does not need `iat`, but send it: the page uses it to know how long the token is good for without trusting the visitor's clock. An ES256 signature is the two numbers r and s, 32 bytes each, as JWT libraries write it; Node's own `crypto.sign` writes DER unless given `dsaEncoding: 'ieee-p1363'`, and a DER signature is refused. The store reads ES256 and HS256 and nothing else, and never a key or key address (`jwk`, `jku`, `x5u`, `x5c`) a token brings with it.
 
 **Tidying up.** Your own script reaches a token's space with the owner's token; see [admin.md](admin.md).
 
