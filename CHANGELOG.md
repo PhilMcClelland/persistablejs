@@ -2,7 +2,9 @@
 
 Every file says its version in its first line, and a page can ask the client with `Persistable.version`. A deployed store runs whatever `worker.js` it was deployed with. After pulling a change to `worker.js`, deploy again; copy `persistable.js` again when it changes.
 
-## Unreleased
+## 0.7.0
+
+One model for who may change what: the one rule is enforced in an open space, which strangers reach; inside a space reached by a key or a token, everyone is trusted. Pages, data and deployed stores keep working; what changes is that people let in by your site's tokens can now change each other's objects, as people holding a key always could. Deploy the Worker again; on Supabase, re-run `stores/supabase.sql`.
 
 - **Changed:** inside a space reached by token, everyone the site let in is trusted, as in a keyed space: anyone may change another person's `data` or delete their objects. Each object still records who made it (under the site's own name for them), for a page to show. One model: the one rule is enforced in an open space, which strangers reach; a key or a token means people you chose or your site let in, and inside it is manners. Still held to: a token that only reads cannot write, a token for one space reaches no other, and only the owner's token removes a space or clears a collection. Supabase: re-run `stores/supabase.sql`.
 - `docs/access.md` starts from the three things a store sees (no key, a key, a token): who can reach the space, and which rule holds inside it.

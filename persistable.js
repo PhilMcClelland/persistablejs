@@ -1,4 +1,4 @@
-/*! Persistable.js 0.6.0 client · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
+/*! Persistable.js 0.7.0 client · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
 /* Persistable.js: a shared JSON object store for prototypes, behind one script tag.
    This is the browser client: one interface, whichever store the objects are kept in. The store it comes with is
    worker.js in the same repo (PhilMcClelland/persistablejs), deployed once to the host's own Cloudflare account, with
@@ -606,6 +606,6 @@
   }
 
   make.stores = { worker: worker };
-  make.version = '0.6.0';   // the same as in the first line of this file, for a page (or a person) to ask which copy this is
+  make.version = '0.7.0';   // the same as in the first line of this file, for a page (or a person) to ask which copy this is
   root.Persistable = make;
 })(typeof window !== 'undefined' ? window : globalThis);

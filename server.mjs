@@ -1,4 +1,4 @@
-/*! Persistable.js 0.6.0 server · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
+/*! Persistable.js 0.7.0 server · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
 /* Persistable.js on a machine of your own: the same store as worker.js, with the same rules (core.js) and the same
    addresses, for Node 22 or later and nothing else (no packages). Pages use it exactly as they use the Worker:
    Persistable({ url: 'https://your-host' }).
