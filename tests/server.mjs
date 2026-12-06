@@ -78,6 +78,15 @@ await check('a body that is too big is answered 413, not dropped', async () => {
   await store.close();
   if (r.status !== 413) throw new Error('answered ' + r.status);
 });
+await check('a backup can be taken from another process while it runs', async () => {
+  const file = path.join(dir, 'backup.db'), store = await createStore({ env, db: file });
+  await store.fetch(new Request('http://store/v1/s/kept/things', { method: 'POST', headers: { Authorization: 'Bearer ' + 'k'.repeat(20), 'Content-Type': 'application/json' }, body: '{"data":{"a":1}}' }));
+  const copy = path.join(dir, 'copy.db');
+  const code = `const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(process.argv[1]); db.exec("vacuum into '" + process.argv[2] + "'"); db.close(); const c = new DatabaseSync(process.argv[2]); console.log(c.prepare("select count(*) n from kv where k like 'o:%'").get().n);`;
+  const out = await new Promise(done => { const p = spawn(process.execPath, ['-e', code, file, copy], { stdio: ['ignore', 'pipe', 'pipe'] }); let t = '', e = ''; p.stdout.on('data', d => { t += d; }); p.stderr.on('data', d => { e += d; }); p.on('close', c => done({ c, t, e })); });
+  await store.close();
+  if (out.c !== 0 || out.t.trim() !== '1') throw new Error((out.t + out.e).split('\n').filter(l => !/Warning|trace-warnings/.test(l)).join(' ').slice(0, 200));
+});
 await check('a second process on the same file is refused, saying why', async () => {
   const file = path.join(dir, 'one.db'), first = await createStore({ env, db: file });
   let why = null; try { await createStore({ env, db: file }); } catch (e) { why = e; }

@@ -45,14 +45,19 @@ async function sqliteDriver(file) {
   try { db = new DatabaseSync(file); } catch (e) { throw new Error('persistable: cannot open ' + file + ': ' + e.message); }
   /* One process per file, held to: the queues that keep a space's requests apart live in one process, and a second
      one on the same file would count from the same numbers and could make up a second random value for a new space.
-     An exclusive lock, taken by a first write now, makes a second process fail at once instead. */
+     The hold is on a file beside it (name.lock), locked for as long as this process runs and freed by the system when
+     it ends, so the database itself stays open to others: a backup (`sqlite3 file ".backup copy"`) works while it runs. */
+  let lock;
   try {
-    db.exec("pragma locking_mode = exclusive; pragma journal_mode = wal; create table if not exists kv (space text not null, k text not null, v text not null, primary key (space, k)) without rowid;");
-    db.exec('begin immediate; commit;');
+    lock = new DatabaseSync(file + '.lock');
+    lock.exec('pragma locking_mode = exclusive; create table if not exists held (x); begin immediate; commit;');
   } catch (e) {
-    try { db.close(); } catch (_) { /* never opened */ }
-    throw new Error(/locked|busy/i.test(e.message) ? 'persistable: ' + file + ' is in use by another process (run one per file)' : 'persistable: cannot use ' + file + ': ' + e.message);
+    try { lock && lock.close(); } catch (_) { /* never opened */ }
+    throw new Error(/locked|busy/i.test(e.message) ? 'persistable: ' + file + ' is in use by another process (run one per file)' : 'persistable: cannot use ' + file + '.lock: ' + e.message);
   }
+  try {
+    db.exec("pragma journal_mode = wal; pragma busy_timeout = 5000; create table if not exists kv (space text not null, k text not null, v text not null, primary key (space, k)) without rowid;");
+  } catch (e) { lock.close(); throw new Error('persistable: cannot use ' + file + ': ' + e.message); }
   const get = db.prepare('select v from kv where space = ? and k = ?'), put = db.prepare('insert into kv (space, k, v) values (?, ?, ?) on conflict (space, k) do update set v = excluded.v');
   const del = db.prepare('delete from kv where space = ? and k = ?'), wipe = db.prepare('delete from kv where space = ?');
   const scan = db.prepare("select k, v from kv where space = ? and k >= ? and k < ? order by k");
@@ -68,7 +73,8 @@ async function sqliteDriver(file) {
         db.exec('commit');
       } catch (e) { db.exec('rollback'); throw e; }
     },
-    spaces: () => db.prepare('select distinct space from kv').all().map(r => r.space)
+    spaces: () => db.prepare('select distinct space from kv').all().map(r => r.space),
+    close: () => { db.close(); lock.close(); }
   };
 }
 /* The store core.js is given for one space, during one request: reads see the request's own writes, and nothing
@@ -192,7 +198,7 @@ export async function createStore({ env = process.env, db = env.PERSISTABLE_DB, 
     return run;
   }
   /* A listener that has said nothing for a while (a laptop shut, a network that dropped it without a word) is let
-     go: Cloudflare does this for the Worker. A page's client pings every 30 seconds. */
+     go, or dead ones would fill the space's places. A page's client pings every 30 seconds. */
   const sweep = setInterval(() => {
     const before = Date.now() - quiet;
     for (const s of awake.values()) for (const l of [...s.lines]) if (l.heard < before) l.close(1001, 'nothing heard');
@@ -243,7 +249,7 @@ export async function createStore({ env = process.env, db = env.PERSISTABLE_DB, 
     /* what a space keeps, for tests: key -> value, in key order */
     dump: name => Object.fromEntries(driver.scan(name, '').map(([k, v]) => [k, JSON.parse(v)])),
     listen: (port, host) => new Promise(ok => server.listen(port, host, () => ok(server.address()))),
-    close: () => new Promise(ok => { clearInterval(sweep); for (const s of awake.values()) for (const l of s.lines) l.close(1001, 'going away'); server.close(() => ok()); })
+    close: () => new Promise(ok => { clearInterval(sweep); for (const s of awake.values()) for (const l of s.lines) l.close(1001, 'going away'); server.close(() => { if (driver.close) driver.close(); ok(); }); })
   };
 }
 

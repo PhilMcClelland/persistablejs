@@ -13,9 +13,9 @@
    and one promise: a space handles one request at a time, from its first read to its last write. A Durable Object
    gives that for free while every wait in between is a storage call (its input gates), which is why the rules never
    wait on anything else between reading a count and writing it back; any other host has to queue a space's requests.
-   Two more things a host owes, which Cloudflare does for the Worker: a request's writes are kept whole or not at all,
-   and its tells reach listeners only once they are kept (so nobody hears of a change that was lost); and a listener
-   that has gone quiet (a page pings every 30 seconds) is let go, or dead ones fill the space's places.
+   Two more things a host owes: a request's writes are kept whole or not at all, and its tells reach listeners only once
+   they are kept, so nobody hears of a change that was lost (a Durable Object's output gate does this for the Worker);
+   and a listener that has gone quiet is let go (a page pings every 30 seconds), or dead ones fill the space's places.
    route() is the front door: it checks the address and the caller, and says which space's rules answer. */
 
 const NAME = /^[a-z0-9][a-z0-9_-]{0,39}$/, ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/, KEY = /^[A-Za-z0-9_-]{16,200}$/;
