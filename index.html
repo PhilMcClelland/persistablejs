@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="light">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='white' stroke='black' stroke-width='1.5'%3E%3Cpath d='M4 3h13l3 3v15H4z'/%3E%3Cpath d='M8 3v5h7V3M7 21v-7h10v7'/%3E%3C/svg%3E">
 <title>Persistable.js</title>
-<meta name="description" content="Make any prototype persistable: a database connection as quick and dirty as your prototype.">
+<meta name="description" content="Make your prototype persistable. A scrappy data API that lets you focus on your ideas, not your db.">
 <style>
 /* The landing page: black on white, one typeface, one diagram. */
 *{box-sizing:border-box}
@@ -20,18 +20,22 @@ a:focus-visible,button:focus-visible{outline:2px solid #000;outline-offset:2px}
 .disk{display:block;width:2.15rem;height:2.4rem;margin:0 0 1.25rem}
 h1{margin:0;font-size:clamp(1.6rem,5vw,2.5rem);line-height:1.2;font-weight:700;letter-spacing:-.02em}
 /* the word is the product: set as the middle box of the diagram is, white on black */
-h1 .q{background:#000;color:#fff;padding:0 .18em;box-decoration-break:clone;-webkit-box-decoration-break:clone}
-.lede{margin:1rem 0 0;max-width:38rem}
+/* solid black is kept for the one action, Copy prompt */
+.lede{margin:1rem 0 0;max-width:44rem;text-wrap:balance}
+.lede + .snippet{margin-top:clamp(1.25rem,3vw,1.75rem)}
 
 /* the diagram: your prototype, Persistable.js, and whichever database is behind it today */
-.flow{display:flex;align-items:stretch;margin:clamp(2rem,6vw,3.5rem) 0;padding:0;list-style:none}
+.flow{display:flex;align-items:stretch;margin:clamp(1.5rem,5vh,3.5rem) 0;padding:0;list-style:none}
 .flow li{display:flex;align-items:center;min-width:0}
 .flow .node{flex:1 1 0}
 .box{width:100%;border:1px solid #000;padding:1.1rem .75rem;text-align:center;min-height:5.5rem;display:flex;flex-direction:column;justify-content:center}
 .box b{display:block}
-.box.mid{background:#000;color:#fff}
-.flow .arrow{flex:none;align-self:center;width:clamp(1.5rem,5vw,3.5rem);height:1rem}
-.arrow svg{display:block;width:100%;height:100%;overflow:visible}
+.box.mid{border-width:2px}
+.flow .arrow{flex:none;align-self:center;width:clamp(1.5rem,5vw,3.5rem);display:block}
+.ar{position:relative;display:block;height:9px}
+.ar::before{content:"";position:absolute;left:0;right:.5px;top:4px;border-top:1px solid currentColor}
+.ar svg{position:absolute;top:0;right:0;width:9px;height:9px;overflow:visible}
+.ar svg path{fill:none;stroke:currentColor;stroke-width:1}
 /* the last box turns over: one database at a time, because which one is not the point */
 .turn{position:relative;height:1.6rem;overflow:hidden}
 .turn span{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-weight:700;opacity:0;translate:0 100%;transition:translate .4s ease,opacity .4s ease}
@@ -40,10 +44,14 @@ h1 .q{background:#000;color:#fff;padding:0 .18em;box-decoration-break:clone;-web
 .all{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 @media (prefers-reduced-motion:reduce){.turn{height:auto}.turn span{position:static;opacity:1;translate:none;transition:none}}
 
+/* how it's used, under the diagram: a collection, an object in it, live changes */
+.api{font-family:inherit;margin:0;padding:0 0 0 .9rem;border-left:1px solid #000;font-size:.8125rem;line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere}
+.api code{font:inherit}
+
 /* the way in: one line to hand to a coding agent */
 .snippet{width:fit-content;max-width:100%;display:flex;align-items:stretch;border:1px solid #000}
 .snippet code{flex:1;min-width:0;padding:.7rem .9rem;font:inherit;overflow-wrap:anywhere}
-.snippet button{flex:none;border:0;border-left:1px solid #000;padding:0 1rem;min-width:8.5rem;background:#000;color:#fff;font:inherit;cursor:pointer}
+.snippet button{flex:none;border:0;border-left:1px solid #000;padding:0 1rem;min-width:8.5rem;background:#000;color:#fff;font:inherit;font-weight:700;cursor:pointer}
 .snippet button:hover{background:#333}
 
 footer{display:flex;flex-wrap:wrap;gap:.5rem 1.5rem}
@@ -55,21 +63,24 @@ footer{display:flex;flex-wrap:wrap;gap:.5rem 1.5rem}
   <div class="first">
     <svg class="disk" viewBox="3.375 2.375 17.25 19.25" fill="none" stroke="currentColor" stroke-width="1.25" aria-hidden="true"><path d="M4 3h13l3 3v15H4z"/><path d="M8 3v5h7V3M7 21v-7h10v7"/></svg>
     <h1>Make your prototype <span class="q">persistable</span>.</h1>
-    <p class="lede">A database connection as quick and dirty as your prototype.</p>
-    <ol class="flow" aria-label="How it fits together">
-      <li class="node"><div class="box"><b>Your prototype</b></div></li>
-      <li class="arrow" aria-hidden="true"><svg viewBox="0 0 40 10" preserveAspectRatio="none"><path d="M0 5h39" fill="none" stroke="currentColor" vector-effect="non-scaling-stroke"/><path d="M34 1l5 4-5 4" fill="none" stroke="currentColor" vector-effect="non-scaling-stroke"/></svg></li>
-      <li class="node"><div class="box mid"><b>Persistable.js</b></div></li>
-      <li class="arrow" aria-hidden="true"><svg viewBox="0 0 40 10" preserveAspectRatio="none"><path d="M0 5h39" fill="none" stroke="currentColor" vector-effect="non-scaling-stroke"/><path d="M34 1l5 4-5 4" fill="none" stroke="currentColor" vector-effect="non-scaling-stroke"/></svg></li>
-      <li class="node"><div class="box" id="stores">
-        <span class="all">Cloudflare, Supabase, the browser session, or a backend of your own</span>
-        <div class="turn" aria-hidden="true"><span class="on">Cloudflare</span><span>Supabase</span><span>Browser session</span><span>Your own</span></div>
-      </div></li>
-    </ol>
+    <p class="lede">A scrappy data API that lets you focus on your ideas, not your&nbsp;db.</p>
     <div class="snippet">
       <code id="tag">Add github.com/PhilMcClelland/persistablejs to this prototype</code>
       <button type="button" id="copy" aria-live="polite">Copy prompt</button>
     </div>
+    <ol class="flow" aria-label="How it fits together">
+      <li class="node"><div class="box"><b>Your prototype</b></div></li>
+      <li class="arrow" aria-hidden="true"><span class="ar"><svg viewBox="0 0 9 9"><path d="M3.5 1l5 3.5-5 3.5"/></svg></span></li>
+      <li class="node"><div class="box mid"><b>Persistable.js</b></div></li>
+      <li class="arrow" aria-hidden="true"><span class="ar"><svg viewBox="0 0 9 9"><path d="M3.5 1l5 3.5-5 3.5"/></svg></span></li>
+      <li class="node"><div class="box" id="stores">
+        <span class="all">Cloudflare, Supabase, Postgres, Firestore, Google Sheets, SQLite, or the browser session</span>
+        <div class="turn" aria-hidden="true"><span class="on">Cloudflare</span><span>Supabase</span><span>Postgres</span><span>Firestore</span><span>Google Sheets</span><span>SQLite</span><span>Browser session</span></div>
+      </div></li>
+    </ol>
+    <pre class="api" aria-label="Example"><code>const notes = db.collection('notes')
+await notes.create({ text: 'hi' })
+notes.subscribe({ onCreate, onUpdate, onDelete })</code></pre>
   </div>
 
   <footer>
@@ -93,7 +104,7 @@ footer{display:flex;flex-wrap:wrap;gap:.5rem 1.5rem}
 })();
 
 /* The last box turns over to the next store every couple of seconds. It rests while the pointer is on it or the tab is
-   hidden, and does not turn at all for a reader who asks for less motion: they see all three. */
+   hidden, and does not turn at all for a reader who asks for less motion: they see them all. */
 (function () {
   var box = document.getElementById('stores'), names = box.querySelectorAll('.turn span'), at = 0, held = false;
   if (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) return;
