@@ -1,0 +1,199 @@
+/*! Persistable.js 0.8.0 sheets · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
+/* server.mjs keeping its data in a Google Sheet, for an organisation that lives in Google Workspace: the data stays
+   somewhere its people can see it, filter it and export it.
+     PERSISTABLE_DB=sheets://<spreadsheet id> node server.mjs      the id is in the sheet's address: /d/<id>/edit
+   Share the sheet with the service account the server runs as (its email, as an Editor). No package: the Sheets API,
+   signed in as stores/google.mjs says.
+
+   The sheet gets two tabs of its own:
+     persistable    one row per object: its space, collection, id, author, when it was made and changed, and its data
+                    and open part as JSON, to read, filter and sort (use a filter view: sorting the tab itself is
+                    warned against, though it is caught). The columns the server reads, key and value, are hidden.
+     _persistable   hidden: each space's counters and random value, and the lease.
+   Every cell is written as plain text, so an id like 0012 or a value starting with = stays what it was.
+
+   What server.mjs asks of storage, and how a sheet gives it (through queued(), as memory and SQLite do):
+     one request at a time per space   a queue per space in this process, and ONE process per sheet, held to by a
+                                       lease in _persistable, renewed every 20 seconds (a second process waits
+                                       PERSISTABLE_LEASE_WAIT seconds, 120 unless set, then refuses). On Cloud Run,
+                                       maximum instances 1, and minimum 1, so the sheet is not read again on a visit.
+     whole or not at all               a request's writes are one spreadsheets.batchUpdate, which Google applies whole
+     notices only once kept            queued() tells listeners after it
+   The sheet is read once, at start, and kept in memory: reads cost nothing, and only writes reach Google. Before a
+   write it checks that the rows it will change still hold the keys it expects (someone sorted the tab, say), and
+   reads the sheet again if not. Google allows about 60 writes a minute for one service account on one project:
+   roughly one change a second, which is plenty for a prototype's notes and too little for much more. */
+import crypto from 'node:crypto';
+import { googleToken, request, clock } from './google.mjs';
+
+const DATA = 'persistable', RECORDS = '_persistable', CELL = 50000, CHUNKS = 3, LEASE_KEY = 'persistable lease';
+const LEASE_FOR = 60000, RENEW_EVERY = 20000;
+const HEAD = { [DATA]: ['space', 'key', 'value', 'value 2', 'value 3', 'collection', 'id', 'author', 'created', 'changed', 'data', 'open'], [RECORDS]: ['space', 'key', 'value', 'value 2', 'value 3'] };
+const FIRST = { [DATA]: 1, [RECORDS]: 2 };   // the first row a key may be in (0-based): the header, and the lease below it
+const tabOf = key => (key.startsWith('o:') ? DATA : RECORDS);
+const text = s => ({ userEnteredValue: { stringValue: s } });
+
+/* a value in cells of at most 50,000 characters, never cut inside a pair of surrogates (an emoji, say) */
+export function split(v) {
+  const out = [];
+  let at = 0;
+  while (at < v.length) {
+    let end = Math.min(at + CELL, v.length);
+    if (end < v.length && /[\uD800-\uDBFF]/.test(v[end - 1])) end--;
+    out.push(v.slice(at, end)); at = end;
+  }
+  if (out.length > CHUNKS) throw new Error('persistable: a value of ' + v.length + ' characters does not fit in ' + CHUNKS + ' cells');
+  return out;
+}
+
+export async function connect(url, { env: given = process.env, endpoint = 'https://sheets.googleapis.com', token = null } = {}) {
+  const env = Object.assign({}, process.env, given);
+  const m = /^sheets:\/\/([A-Za-z0-9_-]{20,100})\/?$/.exec(url || '');
+  if (!m) throw new Error('persistable: a Google Sheets address is sheets://<spreadsheet id> (the id is in the sheet\'s address, /d/<id>/edit)');
+  const id = m[1], base = endpoint + '/v4/spreadsheets/' + id;
+  const auth = token || googleToken(['https://www.googleapis.com/auth/spreadsheets'], env);
+  async function call(method, path, body) {
+    const r = await request(method, base + path, { headers: { Authorization: 'Bearer ' + await auth(), 'Content-Type': 'application/json' }, body });
+    if (r.status < 200 || r.status > 299) {
+      const why = (r.json && r.json.error && r.json.error.message) || '';
+      throw new Error('persistable: Google Sheets said ' + r.status + (r.status === 403 || r.status === 404 ? ' (is the sheet shared with the service account, as an Editor?)' : '') + ': ' + why);
+    }
+    return r.json;
+  }
+  const batch = requests => call('POST', ':batchUpdate', { requests });
+  const range = (tab, a1) => "'" + tab + "'!" + a1;
+  const values = async ranges => (await call('GET', '/values:batchGet?valueRenderOption=UNFORMATTED_VALUE&majorDimension=ROWS&' + ranges.map(r => 'ranges=' + encodeURIComponent(r)).join('&'))).valueRanges.map(v => v.values || []);
+
+  /* the tabs: made the first time */
+  const tabs = {};
+  async function look() {
+    const got = await call('GET', '?fields=sheets(properties(sheetId%2Ctitle%2CgridProperties(rowCount%2CcolumnCount)))');
+    for (const s of got.sheets || []) tabs[s.properties.title] = { sheetId: s.properties.sheetId, rows: s.properties.gridProperties.rowCount };
+  }
+  await look();
+  const missing = [DATA, RECORDS].filter(t => !tabs[t]);
+  if (missing.length) {
+    await batch(missing.map(t => ({ addSheet: { properties: { title: t, hidden: t === RECORDS, gridProperties: { rowCount: 100, columnCount: HEAD[t].length, frozenRowCount: 1 } } } })));
+    await look();
+    const setup = [];
+    for (const t of missing) {
+      setup.push({ updateCells: { start: { sheetId: tabs[t].sheetId, rowIndex: 0, columnIndex: 0 }, rows: [{ values: HEAD[t].map(text) }], fields: 'userEnteredValue' } });
+      setup.push({ addProtectedRange: { protectedRange: { range: { sheetId: tabs[t].sheetId }, warningOnly: true, description: 'Kept by a Persistable.js store: read it, filter it, but change it through the store' } } });
+      if (t === DATA) setup.push({ updateDimensionProperties: { range: { sheetId: tabs[t].sheetId, dimension: 'COLUMNS', startIndex: 1, endIndex: 5 }, properties: { hiddenByUser: true }, fields: 'hiddenByUser' } });
+    }
+    await batch(setup);
+  }
+
+  /* the lease: one process per sheet. A sheet has no transactions, so it is claimed, then read back a moment later
+     (two starting in the same second: the later write wins, and the other sees that it lost) */
+  const me = crypto.randomUUID(), wait = Number(env.PERSISTABLE_LEASE_WAIT ?? 120) * 1000;
+  let lost = false;
+  const claim = () => batch([{ updateCells: { start: { sheetId: tabs[RECORDS].sheetId, rowIndex: 1, columnIndex: 0 }, rows: [{ values: ['', LEASE_KEY, me, String(clock() + LEASE_FOR)].map(text) }], fields: 'userEnteredValue' } }]);
+  const holder = async () => { const [rows] = await values([range(RECORDS, 'A2:D2')]); const r = rows[0] || []; return { who: r[2] || '', until: Number(r[3]) || 0 }; };
+  const start = clock();
+  for (;;) {
+    const h = await holder();
+    if (!h.who || h.who === me || h.until <= clock()) {
+      await claim(); await new Promise(r => setTimeout(r, 1500));
+      if ((await holder()).who === me) break;
+    }
+    if (clock() - start >= wait) throw new Error('persistable: sheets://' + id + ' is in use by another process (run one per sheet; on Cloud Run, maximum instances 1)');
+    await new Promise(r => setTimeout(r, Math.min(5000, Math.max(250, wait / 10))));
+  }
+  const renew = setInterval(() => {
+    holder().then(h => { if (h.who !== me) { lost = true; return; } return claim(); }).catch(e => console.error(e.message));
+  }, RENEW_EVERY);
+  if (renew.unref) renew.unref();
+  const check = () => { if (lost) throw new Error('persistable: another process took this sheet over; this one stops answering'); };
+
+  /* the sheet, kept in memory: space -> key -> { tab, row, v }, and each tab's free rows */
+  let kept, free, writing = Promise.resolve();
+  async function load() {
+    await look();
+    kept = new Map(); free = { [DATA]: [], [RECORDS]: [] };
+    const [dataRows, recRows] = await values([range(DATA, 'A2:E'), range(RECORDS, 'A3:E')]);
+    for (const [tab, rows] of [[DATA, dataRows], [RECORDS, recRows]]) {
+      const first = FIRST[tab];
+      for (let i = first; i < tabs[tab].rows; i++) {
+        const r = rows[i - first] || [];
+        const key = r[1] === undefined ? '' : String(r[1]);
+        if (!key) { free[tab].push(i); continue; }
+        const space = String(r[0]);
+        if (!kept.has(space)) kept.set(space, new Map());
+        kept.get(space).set(key, { tab, row: i, v: r.slice(2, 5).map(String).join('') });
+      }
+    }
+  }
+  await load();
+
+  function cells(space, key, v) {
+    const row = [space, key].concat(split(v)); while (row.length < 5) row.push('');
+    if (tabOf(key) === DATA) {
+      let o = {}; try { o = JSON.parse(v); } catch (_) { o = {}; }
+      const parts = key.split(':'), at = t => (typeof t === 'number' ? new Date(t).toISOString() : '');
+      const show = x => { const s = JSON.stringify(x === undefined ? {} : x); return s.length > CELL ? s.slice(0, CELL - 1) + '…' : s; };
+      row.push(parts[1] || '', parts.slice(2).join(':'), o.owner || '', at(o.created), at(o.updated), show(o.data), show(o.open));
+    }
+    return row.map(s => (s === '' ? {} : text(s)));
+  }
+  const blank = tab => HEAD[tab].map(() => ({}));
+
+  async function commit(space, writes, cleared, again) {
+    const mine = kept.get(space) || new Map(), plan = [], grow = { [DATA]: 0, [RECORDS]: 0 }, take = { [DATA]: 0, [RECORDS]: 0 };
+    const next = new Map(cleared ? [] : mine);
+    const touched = new Map();   // key -> what it becomes (undefined: gone)
+    if (cleared) for (const k of mine.keys()) touched.set(k, undefined);
+    for (const [k, v] of writes) touched.set(k, v);
+    for (const [k, v] of touched) {
+      const had = mine.get(k);
+      if (v === undefined) { if (had) { plan.push({ tab: had.tab, row: had.row, key: k, check: true, values: blank(had.tab) }); next.delete(k); } continue; }
+      const tab = tabOf(k);
+      let row = had && had.tab === tab ? had.row : undefined, check = row !== undefined;
+      if (row === undefined) {
+        if (take[tab] < free[tab].length) row = free[tab][take[tab]++];
+        else row = tabs[tab].rows + grow[tab]++;
+      }
+      plan.push({ tab, row, key: k, check, values: cells(space, k, v) });
+      next.set(k, { tab, row, v });
+    }
+    if (!plan.length) return;
+    /* the rows to change still hold what they held when read (nobody sorted the tab), and the free ones are free */
+    const looked = plan.filter(p => p.row < tabs[p.tab].rows);
+    if (looked.length) {
+      const got = await values(looked.map(p => range(p.tab, 'B' + (p.row + 1))));
+      const moved = looked.some((p, i) => { const k = got[i][0] && got[i][0][0] !== undefined ? String(got[i][0][0]) : ''; return p.check ? k !== p.key : k !== ''; });
+      if (moved) {
+        if (again) throw new Error('persistable: the sheet keeps changing under the store (is someone sorting or editing the persistable tab?)');
+        await load(); return commit(space, writes, cleared, true);
+      }
+    }
+    const requests = [];
+    for (const tab of [DATA, RECORDS]) if (grow[tab]) requests.push({ appendDimension: { sheetId: tabs[tab].sheetId, dimension: 'ROWS', length: grow[tab] } });
+    for (const p of plan) requests.push({ updateCells: { start: { sheetId: tabs[p.tab].sheetId, rowIndex: p.row, columnIndex: 0 }, rows: [{ values: p.values }], fields: 'userEnteredValue' } });
+    try { await batch(requests); } catch (e) { await load().catch(() => {}); throw e; }   // a write that timed out may have been kept: read the sheet again
+    for (const tab of [DATA, RECORDS]) { tabs[tab].rows += grow[tab]; free[tab] = free[tab].slice(take[tab]); }
+    for (const p of plan) if (p.values.every(c => !c.userEnteredValue)) free[p.tab].push(p.row);
+    if (next.size) kept.set(space, next); else kept.delete(space);
+  }
+
+  return {
+    read: async (space, key) => { check(); const e = kept.get(space) && kept.get(space).get(key); return e ? e.v : undefined; },
+    /* keys are plain ASCII (collection names and ids are), so this order is JavaScript's */
+    scan: async (space, prefix) => {
+      check();
+      const m2 = kept.get(space); if (!m2) return [];
+      return [...m2].filter(([k]) => k.startsWith(prefix)).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, e]) => [k, e.v]);
+    },
+    /* one commit at a time across the whole sheet: spaces share its rows, so two spaces writing at once would take
+       the same free row */
+    commit: (space, writes, cleared) => {
+      const turn = writing.then(() => { check(); return commit(space, writes, cleared, false); });
+      writing = turn.then(() => null, () => null);
+      return turn;
+    },
+    close: async () => {
+      clearInterval(renew);
+      if (!lost) await batch([{ updateCells: { start: { sheetId: tabs[RECORDS].sheetId, rowIndex: 1, columnIndex: 2 }, rows: [{ values: [{}, {}] }], fields: 'userEnteredValue' } }]).catch(() => {});
+    }
+  };
+}

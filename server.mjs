@@ -7,7 +7,8 @@
      PERSISTABLE_DB=./persistable.db node server.mjs   kept in one SQLite file
 
    Settings, from the environment: PORT (8787 unless set), HOST (127.0.0.1 unless set; 0.0.0.0 to be reached from
-   other machines), PERSISTABLE_DB (a file for SQLite, or a postgres:// address: stores/postgres.mjs),
+   other machines), PERSISTABLE_DB (a file for SQLite, a postgres:// address: stores/postgres.mjs, firestore://<project>:
+   stores/firestore.mjs, or sheets://<spreadsheet id>: stores/sheets.mjs),
    PERSISTABLE_WRITES (the most a client may send in writes in a minute, in MB; 10 unless set, 0 for no limit),
    TRUST_PROXY (how many proxies in front of it add to X-Forwarded-For, so a client is told apart by the address the
    nearest one of them saw and not by the proxy's: 1 behind Caddy or on Cloud Run's own address, 2 behind Google's load
@@ -188,6 +189,7 @@ export async function createStore({ env = process.env, db = env.PERSISTABLE_DB, 
   else if (driver) storage = queued(driver, { slow });
   else if (db && /^postgres(ql)?:\/\//.test(db)) storage = await (await import('./stores/postgres.mjs')).connect(db);
   else if (db && /^firestore:\/\//.test(db)) storage = queued(await (await import('./stores/firestore.mjs')).connect(db, { env }), { slow });
+  else if (db && /^sheets:\/\//.test(db)) storage = queued(await (await import('./stores/sheets.mjs')).connect(db, { env }), { slow });
   else storage = queued(db ? await sqliteDriver(db) : memoryDriver(), { slow });
   const lines = new Map(), waiting = new Map();   // space -> Set of lines;  socket number -> raw socket
   let sockets = 0;

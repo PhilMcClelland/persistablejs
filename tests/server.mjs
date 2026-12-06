@@ -17,12 +17,15 @@ const PG = process.env.PERSISTABLE_PG, run = Date.now().toString(36);
    sheet's would (stores/firestore.mjs, stores/sheets.mjs), so the server is checked against answers that come later */
 const tick = () => new Promise(r => setImmediate(r));
 const later = (base = memoryDriver()) => ({ read: async (s, k) => { await tick(); return base.read(s, k); }, scan: async (s, p) => { await tick(); return base.scan(s, p); }, commit: async (s, w, c) => { await tick(); return base.commit(s, w, c); }, spaces: base.spaces });
-const LATER = Symbol('later'), opts = db => (db === LATER ? { driver: later() } : { db });
+const { fakeSheets } = await import('./fake-sheets.mjs'), { connect: sheetsConnect } = await import(path.join(root, 'stores', 'sheets.mjs'));
+const sheetsOn = async (fake, more = {}) => sheetsConnect('sheets://' + fake.id, Object.assign({ endpoint: fake.endpoint, token: async () => 'test' }, more));
+const LATER = Symbol('later'), SHEET = Symbol('sheet');
+const opts = async db => (db === LATER ? { driver: later() } : db === SHEET ? { driver: await sheetsOn(await fakeSheets()) } : { db });
 const FS = process.env.FIRESTORE_EMULATOR_HOST ? 'firestore://demo-persistable' : null;   // the Firestore emulator
-const where = name => [['in memory', undefined], ['on a SQLite file', path.join(dir, name)], ['in a store that answers later', LATER]].concat(PG ? [['in Postgres', PG]] : [], FS ? [['in Firestore', FS]] : []);
+const where = name => [['in memory', undefined], ['on a SQLite file', path.join(dir, name)], ['in a store that answers later', LATER], ['in a sheet (a stand-in)', SHEET]].concat(PG ? [['in Postgres', PG]] : [], FS ? [['in Firestore', FS]] : []);
 let failed = 0;
 for (const [what, db] of where('store.db')) {
-  const store = await createStore(Object.assign({ env }, opts(db))), at = await store.listen(0, '127.0.0.1');
+  const store = await createStore(Object.assign({ env }, await opts(db))), at = await store.listen(0, '127.0.0.1');
   const out = await new Promise(done => {
     const p = spawn(process.execPath, [path.join(root, 'verify.mjs'), 'http://127.0.0.1:' + at.port], { env: Object.assign({}, process.env, { TOKEN_SECRET: env.TOKEN_SECRET, TOKEN_PRIVATE_KEY }), stdio: ['ignore', 'pipe', 'pipe'] });
     let text = ''; p.stdout.on('data', d => { text += d; }); p.stderr.on('data', d => { text += d; });
@@ -36,7 +39,7 @@ for (const [what, db] of where('store.db')) {
 /* one request at a time per space: many writes at once, to one collection and to another space between them, and
    the counters still say exactly what is there (two requests interleaved would count from the same number) */
 for (const [what, db] of where('busy.db')) {
-  const store = await createStore(Object.assign({ env, slow: true }, opts(db))), secret = 'busy-secret-' + 'z'.repeat(12);   // slow: reads wait a turn, so overlapping requests would show
+  const store = await createStore(Object.assign({ env, slow: true }, await opts(db))), secret = 'busy-secret-' + 'z'.repeat(12);   // slow: reads wait a turn, so overlapping requests would show
   const post = (space, i) => store.fetch(new Request('http://store/v1/s/' + space + '/things', { method: 'POST', headers: { Authorization: 'Bearer ' + secret, 'Content-Type': 'application/json' }, body: JSON.stringify({ data: { i, pad: 'x'.repeat(i % 7 * 50) } }) }));
   const A = 'busy-a-' + run, B = 'busy-b-' + run;
   const answers = await Promise.all(Array.from({ length: 200 }, (_, i) => post(i % 2 ? A : B, i)));
@@ -173,6 +176,68 @@ if (PG) {
     if (!heard.length || heard[0].id !== made.id || !heard[0].object || heard[0].object.data.hello !== 1) throw new Error('heard ' + JSON.stringify(heard));
   });
   await other.end();
+}
+{
+  const post = (store, space, body, who = 'k') => store.fetch(new Request('http://store/v1/s/' + space + '/things', { method: 'POST', headers: { Authorization: 'Bearer ' + who.repeat(20), 'Content-Type': 'application/json' }, body: JSON.stringify(body) }));
+  const patch = (store, space, oid, body) => store.fetch(new Request('http://store/v1/s/' + space + '/things/' + oid, { method: 'PATCH', headers: { Authorization: 'Bearer ' + 'k'.repeat(20), 'Content-Type': 'application/json' }, body: JSON.stringify(body) }));
+  const same = async (store, fake, space) => {   // what the sheet's cells hold, read straight from them, and what the store holds
+    const fromSheet = {};
+    for (const [tab, first] of [['persistable', 1], ['_persistable', 2]]) (fake.grid(tab) || []).slice(first).forEach(r => { if (r && r[0] === space && r[1]) fromSheet[r[1]] = JSON.parse([r[2], r[3], r[4]].filter(Boolean).join('')); });
+    const sorted = o => JSON.stringify(Object.keys(o).sort().map(k => [k, o[k]]));
+    return { held: await store.dump(space), fromSheet, agree: sorted(await store.dump(space)) === sorted(fromSheet) };
+  };
+  await check('Sheets: an id like 0012, and values like =1+1 and 1e5, stay text', async () => {
+    const fake = await fakeSheets(), store = await createStore({ env, driver: await sheetsOn(fake) }), space = 'text-' + run;
+    for (const id of ['0012', '1e5', 'TRUE']) if ((await post(store, space, { id, data: { f: '=1+1', n: '1e5', z: '0012', t: 'TRUE' } })).status !== 201) throw new Error('create ' + id);
+    await store.close();
+    const again = await createStore({ env, driver: await sheetsOn(fake) });
+    for (const id of ['0012', '1e5', 'TRUE']) {
+      const o = await (await again.fetch(new Request('http://store/v1/s/' + space + '/things/' + id, { headers: { Authorization: 'Bearer ' + 'k'.repeat(20) } }))).json();
+      if (o.id !== id || o.data.f !== '=1+1' || o.data.n !== '1e5' || o.data.z !== '0012' || o.data.t !== 'TRUE') throw new Error('read back: ' + JSON.stringify(o));
+    }
+    await again.close(); await fake.close();
+  });
+  await check('Sheets: a value longer than a cell is split, never inside an emoji, and read back whole', async () => {
+    const fake = await fakeSheets(), store = await createStore({ env, driver: await sheetsOn(fake) }), space = 'long-' + run, made = [];
+    for (let k = 0; k < 6; k++) { const t = 'a'.repeat(49700 + k) + '\u{1F600}'.repeat(400) + 'b'.repeat(200); /* the first cell ends among the emoji, at odd and even places */ const r = await post(store, space, { id: 'long' + k, data: { t } }); if (r.status !== 201) throw new Error('create ' + r.status + ' ' + await r.text()); made.push(t); }
+    await store.close();
+    const again = await createStore({ env, driver: await sheetsOn(fake) });
+    for (let k = 0; k < 6; k++) { const o = await (await again.fetch(new Request('http://store/v1/s/' + space + '/things/long' + k, { headers: { Authorization: 'Bearer ' + 'k'.repeat(20) } }))).json(); if (o.data.t !== made[k]) throw new Error('long' + k + ' came back different'); }
+    const grid = fake.grid('persistable'); if (!grid.some(r => typeof r[3] === 'string' && r[3].length)) throw new Error('nothing was split into a second cell');
+    await again.close(); await fake.close();
+  });
+  await check('Sheets: someone sorting the tab is caught, and the store reads the sheet again before writing', async () => {
+    const fake = await fakeSheets(), store = await createStore({ env, driver: await sheetsOn(fake) }), space = 'sorted-' + run;
+    const a = await (await post(store, space, { id: 'aaa', data: { n: 1 } })).json(), b = await (await post(store, space, { id: 'bbb', data: { n: 2 } })).json();
+    const grid = fake.grid('persistable'), ia = grid.findIndex(r => r && r[1] === 'o:things:aaa'), ib = grid.findIndex(r => r && r[1] === 'o:things:bbb');
+    [grid[ia], grid[ib]] = [grid[ib], grid[ia]];   // as a sort would
+    if ((await patch(store, space, 'aaa', { data: { n: 10 } })).status !== 200) throw new Error('the change after the sort failed');
+    const { held, fromSheet, agree } = await same(store, fake, space);
+    if (!agree) throw new Error('the sheet and the store differ');
+    if (fromSheet['o:things:aaa'].data.n !== 10 || fromSheet['o:things:bbb'].data.n !== 2) throw new Error('a row was written over: ' + JSON.stringify([fromSheet['o:things:aaa'].data, fromSheet['o:things:bbb'].data]));
+    void a; void b; await store.close(); await fake.close();
+  });
+  await check('Sheets: a write Google refuses keeps nothing; one it kept but answered badly is read again', async () => {
+    const fake = await fakeSheets(), store = await createStore({ env, driver: await sheetsOn(fake) }), space = 'fail-' + run, was = console.error; console.error = () => {};
+    try {
+      fake.fail = 'before'; const r1 = await post(store, space, { id: 'one', data: {} });
+      if (r1.status !== 500) throw new Error('a refused write answered ' + r1.status);
+      if (Object.keys(await store.dump(space)).length) throw new Error('the refused write is held');
+      fake.fail = 'after'; const r2 = await post(store, space, { id: 'two', data: {} });
+      if (r2.status !== 500) throw new Error('a write answered badly answered ' + r2.status);
+      const { held, fromSheet, agree } = await same(store, fake, space);
+      if (!agree || !fromSheet['o:things:two']) throw new Error('after reading again, the store and sheet: ' + JSON.stringify([Object.keys(held), Object.keys(fromSheet)]));
+      if ((await post(store, space, { id: 'three', data: {} })).status !== 201) throw new Error('the next write failed');
+    } finally { console.error = was; }
+    await store.close(); await fake.close();
+  });
+  await check('Sheets: a second process on the same sheet waits, then is refused, saying why; the first letting go frees it', async () => {
+    const fake = await fakeSheets(), first = await createStore({ env, driver: await sheetsOn(fake) });
+    let why = null; try { await sheetsOn(fake, { env: { PERSISTABLE_LEASE_WAIT: '1' } }); } catch (e) { why = e; }
+    if (!why || !/in use by another process/.test(why.message)) throw new Error('not refused: ' + (why && why.message));
+    await first.close();
+    const second = await sheetsOn(fake, { env: { PERSISTABLE_LEASE_WAIT: '1' } }); await second.close(); await fake.close();
+  });
 }
 if (FS) {
   const emulated = 'http://' + process.env.FIRESTORE_EMULATOR_HOST + '/v1/projects/demo-persistable/databases/(default)/documents';
