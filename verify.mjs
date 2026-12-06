@@ -134,9 +134,11 @@ if (!worker) await step('without a sign-in or a token, the project refuses every
 });
 // tokens: a site vouching for its visitors. Checked in full when TOKEN_SECRET is in the environment (the same value the store has); otherwise only that a made-up one is turned away.
 if (mock) stand.env.TOKEN_SECRET = process.env.TOKEN_SECRET = 'made-up-for-the-mock-' + 'x'.repeat(24);
-const SECRET = process.env.TOKEN_SECRET, { token } = await import(path.join(here, 'token.mjs'));
+/* signed with the store's shared secret (HS256), or, for a store that has only TOKEN_PUBLIC_KEY, the private key (ES256) */
+const SECRET = process.env.TOKEN_SECRET || (process.env.TOKEN_PRIVATE_KEY && !mock ? process.env.TOKEN_PRIVATE_KEY : undefined), { token } = await import(path.join(here, 'token.mjs'));
+const ES = !!SECRET && SECRET.trim().startsWith('{');
 await step('a token the store did not sign is refused', async () => { const status = await sendToken(await token('not-the-store-s-secret-' + 'x'.repeat(24), { space, person: 'nobody' })); if (status !== 401 && status !== 403) throw new Error('expected 401 (or 403 from a store with no TOKEN_SECRET), got ' + status); });
-if (!SECRET) console.log('  --   tokens not checked further: to check them, put the store\'s TOKEN_SECRET in the environment (docs/access.md)');
+if (!SECRET) console.log('  --   tokens not checked further: to check them, put the store\'s TOKEN_SECRET, or the private key as TOKEN_PRIVATE_KEY, in the environment (docs/access.md)');
 else {
   const by = (who, more) => ctx.Persistable(Object.assign({ url, fetch, WebSocket: null, token: () => token(SECRET, Object.assign(who === null ? { space } : { space, person: who }, more)) }, worker ? {} : { store, apiKey, poll: mock ? 250 : 1000 })), eve = by('eve', { name: 'Eve' }), fay = by('fay');
   let theirs;
@@ -150,12 +152,17 @@ else {
   });
   /* every store reads a token by the same rules: each of these is turned away, with the same status */
   const crypto = await import('node:crypto'), b64 = v => Buffer.from(typeof v === 'string' ? v : JSON.stringify(v)).toString('base64url');
-  const signed = (claim, head = { alg: 'HS256', typ: 'JWT' }, secret = SECRET) => { const top = b64(head) + '.' + b64(claim); return top + '.' + crypto.createHmac('sha256', secret).update(top).digest('base64url'); };
+  const jwk = ES ? JSON.parse(SECRET) : null, other = ES ? crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey : null;
+  const plain = ES ? { alg: 'ES256', typ: 'JWT', ...(jwk.kid ? { kid: jwk.kid } : {}) } : { alg: 'HS256', typ: 'JWT' };
+  const signed = (claim, head = plain, secret = SECRET) => { const top = b64(head) + '.' + b64(claim);
+    if (!ES) return top + '.' + crypto.createHmac('sha256', secret).update(top).digest('base64url');
+    const key = secret === SECRET ? crypto.createPrivateKey({ key: jwk, format: 'jwk' }) : other;   // "another secret": a key the store does not have
+    return top + '.' + crypto.sign('sha256', Buffer.from(top), { key, dsaEncoding: 'ieee-p1363' }).toString('base64url'); };
   const now = Math.floor(Date.now() / 1000), good = { space, sub: 'eve', exp: now + 600 };
   await step('every store refuses the same bad tokens, with the same status', async () => {
     const table = [
       ['signed with another secret', 401, signed(good, undefined, 'x'.repeat(40))],
-      ['not HS256', 401, signed(good, { alg: 'HS512', typ: 'JWT' })],
+      [ES ? 'not ES256' : 'not HS256', 401, signed(good, Object.assign({}, plain, { alg: ES ? 'ES384' : 'HS512' }))],
       ['no exp', 401, signed({ space, sub: 'eve' })],
       ['run out', 401, signed(Object.assign({}, good, { exp: now - 5 }))],
       ['more than an hour', 401, signed(Object.assign({}, good, { exp: now + 7200 }))],
