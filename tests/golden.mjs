@@ -6,6 +6,7 @@
 //   node tests/golden.mjs --server   the same run on server.mjs (in memory), against the same record: it must keep
 //                                    exactly what the Worker keeps
 //   node tests/golden.mjs --server --sqlite   the same, kept in a SQLite file
+//   FIRESTORE_EMULATOR_HOST=127.0.0.1:8085 node tests/golden.mjs --server --firestore   kept in the Firestore emulator (emptied first)
 //   PERSISTABLE_PG=postgres://… node tests/golden.mjs --server --postgres   the same, kept in Postgres (an empty
 //                                    database: it needs postgres.js installed, npm install --no-save postgres)
 //   node tests/golden.mjs --write    record it again (only for a change that is meant to alter what is kept)
@@ -23,7 +24,13 @@ const onServer = process.argv.includes('--server');
 const mock = onServer ? null : await import('./mock.mjs'), env = onServer ? {} : mock.env;
 const sqliteFile = process.argv.includes('--sqlite') ? (await import('node:path')).join((await import('node:fs')).mkdtempSync((await import('node:path')).join((await import('node:os')).tmpdir(), 'persistable-golden-')), 'golden.db') : undefined;
 const onPostgres = process.argv.includes('--postgres');
-const server = onServer ? await (await import('../server.mjs')).createStore({ env, db: onPostgres ? process.env.PERSISTABLE_PG : sqliteFile }) : null;
+/* --firestore: kept in the Firestore emulator (FIRESTORE_EMULATOR_HOST), emptied first */
+const onFirestore = process.argv.includes('--firestore');
+if (onFirestore) {
+  if (!process.env.FIRESTORE_EMULATOR_HOST) { console.error('--firestore needs FIRESTORE_EMULATOR_HOST (the emulator; it is emptied)'); process.exit(2); }
+  await globalThis.fetch('http://' + process.env.FIRESTORE_EMULATOR_HOST + '/emulator/v1/projects/demo-persistable/databases/(default)/documents', { method: 'DELETE' });
+}
+const server = onServer ? await (await import('../server.mjs')).createStore({ env, db: onPostgres ? process.env.PERSISTABLE_PG : onFirestore ? 'firestore://demo-persistable' : sqliteFile }) : null;
 const fetch = onServer ? (url, init) => server.fetch(new Request(url, init)) : mock.default;
 const { token } = await import('../token.mjs');
 env.ADMIN_SECRET = 'golden-admin-secret-' + 'a'.repeat(20);
@@ -87,7 +94,7 @@ if (process.argv.includes('--write')) {
   if (onServer) { console.log('record with the Worker, not --server'); process.exit(2); } fs.writeFileSync(file, now); console.log('recorded ' + path.relative(process.cwd(), file)); process.exit(0); }
 const was = fs.readFileSync(file, 'utf8');
 if (server && server.storage) await server.storage.close();
-if (was === now) { console.log('  ok   ' + (onServer ? 'server.mjs keeps exactly what the Worker keeps' + (onPostgres ? ', in Postgres' : sqliteFile ? ', in SQLite' : ', in memory') : 'the Worker keeps exactly what it kept') + ' (' + log.length + ' answers, ' + Object.keys(spaces).length + ' spaces)\n\nAll golden checks passed.'); process.exit(0); }
+if (was === now) { console.log('  ok   ' + (onServer ? 'server.mjs keeps exactly what the Worker keeps' + (onPostgres ? ', in Postgres' : onFirestore ? ', in Firestore' : sqliteFile ? ', in SQLite' : ', in memory') : 'the Worker keeps exactly what it kept') + ' (' + log.length + ' answers, ' + Object.keys(spaces).length + ' spaces)\n\nAll golden checks passed.'); process.exit(0); }
 const a = was.split('\n'), b = now.split('\n'); let i = 0; while (i < a.length && a[i] === b[i]) i++;
 console.log('  FAIL what the Worker keeps has changed, from line ' + (i + 1) + ' of tests/golden.json:\n       was: ' + (a[i] || '').trim() + '\n       now: ' + (b[i] || '').trim());
 process.exit(1);

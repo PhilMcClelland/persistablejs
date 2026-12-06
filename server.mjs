@@ -187,6 +187,7 @@ export async function createStore({ env = process.env, db = env.PERSISTABLE_DB, 
   if (driver && driver.run) storage = driver;
   else if (driver) storage = queued(driver, { slow });
   else if (db && /^postgres(ql)?:\/\//.test(db)) storage = await (await import('./stores/postgres.mjs')).connect(db);
+  else if (db && /^firestore:\/\//.test(db)) storage = queued(await (await import('./stores/firestore.mjs')).connect(db, { env }), { slow });
   else storage = queued(db ? await sqliteDriver(db) : memoryDriver(), { slow });
   const lines = new Map(), waiting = new Map();   // space -> Set of lines;  socket number -> raw socket
   let sockets = 0;

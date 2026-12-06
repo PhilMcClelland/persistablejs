@@ -18,7 +18,8 @@ const PG = process.env.PERSISTABLE_PG, run = Date.now().toString(36);
 const tick = () => new Promise(r => setImmediate(r));
 const later = (base = memoryDriver()) => ({ read: async (s, k) => { await tick(); return base.read(s, k); }, scan: async (s, p) => { await tick(); return base.scan(s, p); }, commit: async (s, w, c) => { await tick(); return base.commit(s, w, c); }, spaces: base.spaces });
 const LATER = Symbol('later'), opts = db => (db === LATER ? { driver: later() } : { db });
-const where = name => [['in memory', undefined], ['on a SQLite file', path.join(dir, name)], ['in a store that answers later', LATER]].concat(PG ? [['in Postgres', PG]] : []);
+const FS = process.env.FIRESTORE_EMULATOR_HOST ? 'firestore://demo-persistable' : null;   // the Firestore emulator
+const where = name => [['in memory', undefined], ['on a SQLite file', path.join(dir, name)], ['in a store that answers later', LATER]].concat(PG ? [['in Postgres', PG]] : [], FS ? [['in Firestore', FS]] : []);
 let failed = 0;
 for (const [what, db] of where('store.db')) {
   const store = await createStore(Object.assign({ env }, opts(db))), at = await store.listen(0, '127.0.0.1');
@@ -172,6 +173,31 @@ if (PG) {
     if (!heard.length || heard[0].id !== made.id || !heard[0].object || heard[0].object.data.hello !== 1) throw new Error('heard ' + JSON.stringify(heard));
   });
   await other.end();
+}
+if (FS) {
+  const emulated = 'http://' + process.env.FIRESTORE_EMULATOR_HOST + '/v1/projects/demo-persistable/databases/(default)/documents';
+  await check('Firestore: a second process on the same database waits, then is refused, saying why; the first one letting go frees it', async () => {
+    const first = await createStore({ env, db: FS });
+    let why = null; try { await createStore({ env: Object.assign({}, env, { PERSISTABLE_LEASE_WAIT: '1' }), db: FS }); } catch (e) { why = e; }
+    if (!why || !/in use by another process/.test(why.message)) { await first.close(); throw new Error('not refused: ' + (why && why.message)); }
+    await first.close();
+    const second = await createStore({ env: Object.assign({}, env, { PERSISTABLE_LEASE_WAIT: '1' }), db: FS }); await second.close();
+  });
+  await check('Firestore: removing a whole space is one write, and its documents are deleted after', async () => {
+    const store = await createStore({ env, db: FS }), space = 'gone-' + run, at = p => 'http://store/v1/s/' + space + '/' + p;
+    for (let i = 0; i < 30; i++) { const r = await store.fetch(new Request(at('things'), { method: 'POST', headers: { Authorization: 'Bearer ' + 'k'.repeat(20), 'Content-Type': 'application/json' }, body: JSON.stringify({ data: { i } }) })); if (r.status !== 201) throw new Error('create ' + r.status); }
+    const del = await store.fetch(new Request('http://store/v1/s/' + space + '?all=1', { method: 'DELETE', headers: { Authorization: 'Bearer ' + env.ADMIN_SECRET } }));
+    if (del.status !== 204) throw new Error('remove: ' + del.status);
+    const after = await (await store.fetch(new Request(at('things'), { headers: { Authorization: 'Bearer ' + 'k'.repeat(20) } }))).json();
+    if (after.length) throw new Error('still listed: ' + after.length);
+    const again = await store.fetch(new Request(at('things'), { method: 'POST', headers: { Authorization: 'Bearer ' + 'k'.repeat(20), 'Content-Type': 'application/json' }, body: '{"data":{"fresh":true}}' }));
+    if (again.status !== 201) throw new Error('a new object in the emptied space: ' + again.status);
+    await store.close();   // waits for the old documents to go
+    const q = await (await fetch(emulated + ':runQuery', { method: 'POST', headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' }, body: JSON.stringify({ structuredQuery: { from: [{ collectionId: 'persistable_kv' }], where: { fieldFilter: { field: { fieldPath: 'space' }, op: 'EQUAL', value: { stringValue: space } } } } }) })).json();
+    const left = q.filter(x => x.document);
+    const objects = left.filter(d => d.document.fields.key.stringValue.startsWith('o:things:'));
+    if (objects.length !== 1) throw new Error(objects.length + ' objects left for the space, of the 30 removed and the 1 made after');
+  });
 }
 fs.rmSync(dir, { recursive: true, force: true });
 console.log(failed ? '\n' + failed + ' check(s) failed.' : '\nAll server checks passed.');
