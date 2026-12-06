@@ -70,7 +70,7 @@ It is right for prototypes and wrong for anything private. A key keeps strangers
 ## Docs
 
 - [Stores](docs/stores.md): what every store does, where they differ, and how to write one.
-- [Who can get in](docs/access.md): no key, a key in the link, a key in the page, a token from your own site.
+- [Who can get in](docs/access.md): no key (open, the one rule enforced), a key (a circle, kept in the link or in a page behind a sign-in), or a token from your own site.
 - [Removing data and handling abuse](docs/admin.md): `ADMIN_SECRET`, limits, and what is not limited.
 - [Patterns](docs/patterns.md): replies as child objects, hiding, store status, errors, spaces.
 - [From a script or an agent](docs/http.md): the HTTP calls.

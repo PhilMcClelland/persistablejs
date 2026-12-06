@@ -2,19 +2,36 @@
 
 The one rule first. Each object has two parts: `data`, which only its creator can change, and `open`, which anyone can. A comment's words are the author's; its "resolved" tick is everyone's. Deleting an object deletes the objects created with it as `parent`. What goes inside `data` and `open` is yours to decide; the store never looks.
 
-The store has no accounts, so access is decided by who holds what: nothing, a key, or a token from a site that has accounts of its own.
+The store has no accounts. What it sees is one of three things, and that decides who can reach a space and which rule holds inside it:
 
-- **No key (the default).** Anyone who finds the store's address can read a space and add to it. The one rule is the only protection: nobody can change someone else's words.
-- **A key in the link.** `Persistable({ url, key: 'link' })`. The prototype's link carries a random key after the `#`, the part of an address a browser never sends to the page's own server. The client does send the key to your store with every request, which is how the store finds the circle, so it is in the store's request logs and in anything else that logs the addresses a browser asks for; it sits in the address bar and the browser's history; and any other script on the page can read it. Treat the link as the key it is. Whoever opens that link is in; anyone without it reaches a different, empty space. The first person to open the page with no key starts a circle, and their address bar becomes the link to share (`db.link()` returns it too). The store keeps no list of keys or members.
+| The page passes | Who can reach the space | Inside |
+| --- | --- | --- |
+| Nothing (the default) | Anyone who knows the store's address and the space's name | The one rule, enforced: only an object's creator changes its `data` or deletes it |
+| A key | Only whoever has the key | Everyone is trusted: anyone may change or delete anything |
+| A token from your own site | Only the visitors your site's server vouches for, each in the space it names | The one rule, enforced, for each person the site names |
+
+The line around a space is always hard: without the key or the token, the store gives you a different, empty space. Inside, the default is for strangers, so the rule is enforced; a key is for people you chose, so it is manners.
+
+### No key
+
+`Persistable({ url })`. Anyone who finds the store's address can read a space and add to it; the space is named after the page's address unless you name it. The one rule is the only protection: nobody can change someone else's words.
+
+A page behind a sign-in with no key is still this case. The sign-in guards the page, not the data: the store answers anyone who asks for that space by name, without loading the page. To keep the data behind the sign-in too, give the page a key.
+
+### A key
+
+Everyone who has the key is in the same space, a circle, and anyone without it reaches a different, empty one. The store keeps no list of keys or members. Inside, everyone is trusted: anyone may change or delete anything, the way colleagues can in a shared document. Each object still records who created it, so an app can show authors and offer "edit" only on your own. That is manners, not enforcement: someone calling the store directly can change anything in the circle.
+
+A key keeps strangers out; it does not make the data private. Anyone given it can pass it on, and nobody can be removed without starting a new circle. To the store a key is a key wherever it came from; there are two places to keep one:
+
+- **In the link.** `Persistable({ url, key: 'link' })`. For sharing with people you send a link to. The prototype's link carries a random key after the `#`, the part of an address a browser never sends to the page's own server. The client does send the key to your store with every request, which is how the store finds the circle, so it is in the store's request logs and in anything else that logs the addresses a browser asks for; it sits in the address bar and the browser's history; and any other script on the page can read it. Treat the link as the key it is. The first person to open the page with no key starts a circle, and their address bar becomes the link to share (`db.link()` returns it too).
 
   A browser comes back to the first circle it held. For a browser that already holds one, someone else's link is followed for that visit only, so opening it cannot cut a person off from their own data; call `db.adopt()` (behind a "stay in this one" button, say) to keep the new circle instead. A browser that holds none keeps the first it is given: someone whose first visit is through your link is in your circle from then on, link or no link. To shut people out, call `db.fresh()`: it makes a new, empty circle, remembers it and returns its link to share. `location.href = db.fresh()` moves the page there: when the address comes to carry the key this browser now keeps, the client reloads the page, which starts again in the new circle. Someone else's link clicked or pasted into the same tab does nothing, so a link cannot throw away what is on the page; open it in a new tab. Nobody can be removed from the old one.
-- **A key in the page.** `Persistable({ url, key: '<16 or more letters and digits>' })`. Right when the page itself sits behind a sign-in or a password (your company's, or your host's), because then only the people let in can read the page's source. On a public page a key in the source protects nothing.
+- **In the page.** `Persistable({ url, key: '<16 or more letters and digits>' })`. For a page that sits behind a sign-in or a password (your company's, or your host's): only the people let in can read the page's source, so only they have the key. On a public page a key in the source protects nothing.
 
-- **A token from your own site.** `Persistable({ url, token: () => fetch('/api/token').then(r => r.text()) })`. For a page on a site that already knows who its visitors are: a sign-in, a password for each client, anything its server checks. The server vouches for each visitor, and the store takes its word for which space they are in and who they are. It is the only way in that needs code on a server, so it is not for a page on a static host. The rest of this is under "A token from your own site", below.
+### A token
 
-Inside a keyed space everyone is trusted: anyone may change or delete anything, the way colleagues can in a shared document. Each object still records who created it, so an app can show authors and offer "edit" only on your own. That is manners, not enforcement.
-
-A key keeps strangers out; it does not make the data private. Anyone given the link can pass it on, and nobody can be removed without starting a new link.
+`Persistable({ url, token: () => fetch('/api/token').then(r => r.text()) })`. For a page on a site that already knows who its visitors are: a sign-in, a password for each client, anything its server checks. The server vouches for each visitor, and the store takes its word for which space they are in and who they are, so several audiences can use one prototype without seeing each other's data, under the names your site has for them. It is the only way in that needs code on a server, so it is not for a page on a static host. The rest of it is under "A token from your own site", below.
 
 ## A token from your own site
 
