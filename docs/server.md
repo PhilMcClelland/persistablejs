@@ -18,7 +18,7 @@ It listens on `127.0.0.1:8787`. Set `PORT`, and `HOST=0.0.0.0` to be reached fro
 
 **Where to run it, for Firestore or a sheet.** The data costs little or nothing at a prototype's size (Firestore's free tier, and the Sheets API is free); what can cost is the machine the server runs on, because a page that is listening holds a connection open. Cheapest first:
 - **A machine you already run** (a NAS, a spare computer): nothing more to pay. Sign in with `gcloud auth application-default login --impersonate-service-account=<email>` as above.
-- **Google's always-free virtual machine** (one small e2-micro in some US regions; see Google's free tier for the current terms), running `node server.mjs` under systemd: it signs in as the machine's service account, with nothing to keep. Give that service account the Cloud Datastore User role, or share the sheet with it.
+- **Google's always-free virtual machine**: one e2-micro in us-west1, us-central1 or us-east1, with 30 GB of standard disk and 1 GB of traffic out a month, at no charge (steps at the end of this page; check Google's free tier page for the current terms, and look at the billing page after the first month). It signs in as the machine's own service account, with nothing to keep.
 - **Cloud Run**, which is easy but not free for this: it bills for every second a request is open, and a listening page keeps one open, so while anyone has a page open the instance is billed as busy, around the clock if someone always does. Expect tens of dollars a month at one vCPU, less at a quarter; check Google's pricing calculator. Set one instance (`--max-instances 1`, and `--min-instances 1` for a sheet, so it is not read again on a visit), a request timeout of up to 3600 seconds (`--timeout 3600`, the longest a listener's connection lasts before the client reconnects), and `TRUST_PROXY=1`.
 
 A store that costs nothing even with pages listening all day is the Worker on Cloudflare's free plan, or Supabase's free tier.
@@ -32,3 +32,19 @@ A store that costs nothing even with pages listening all day is the Worker on Cl
 **Backups.** Everything is in the one file (with its `-wal` beside it while running, and a small `.lock` file that keeps a second process out). `sqlite3 persistable.db ".backup copy.db"` takes a consistent copy while it runs.
 
 **How it differs from the Worker.** Nothing a page can see: `tests/golden.mjs --server` checks that it keeps exactly what the Worker keeps, key for key, and `tests/server.mjs` runs every `verify.mjs` check against it, in memory and on SQLite. Like the Worker, it lets go of a listener it has heard nothing from for 75 seconds (`persistable.js` pings every 30; a script of your own that opens `_watch` must send `ping` at least once a minute). It also looks after what a long-running process has to: it tells listeners of a change only once it is kept, and answers a body that is too big instead of dropping it (`tests/server.mjs` checks each). What you take on is the rest of what Cloudflare would have done: keeping the machine up, HTTPS, backups, and, past the write limit above, a limit on how many requests anyone may send (put one in the proxy if the address is public).
+
+### Free, on Google's always-free machine
+
+For Firestore or a sheet, with pages listening all day, at no charge. With `gcloud` signed in to the project, and the service account from above (Cloud Datastore User for Firestore, or the sheet shared with it):
+
+1. Make the machine, running as that service account:
+   ```
+   gcloud compute instances create persistable --zone=us-central1-a --machine-type=e2-micro \
+     --image-family=debian-12 --image-project=debian-cloud --boot-disk-type=pd-standard --boot-disk-size=30GB \
+     --service-account=<service account email> --scopes=cloud-platform
+   ```
+   The free tier counts one e2-micro in us-west1, us-central1 or us-east1, on standard disk; another zone, machine type or disk type is billed.
+2. On it (`gcloud compute ssh persistable --zone=us-central1-a`): install Node 22 or later and the store's files (`git clone --depth 1 --branch <release tag> https://github.com/PhilMcClelland/persistablejs`; `server.mjs` needs `core.js` and `stores/` beside it).
+3. Put the settings in `/etc/persistable.env`, readable only by root (`chmod 600`): `PERSISTABLE_DB=firestore://<project id>` or `sheets://<spreadsheet id>`, `ADMIN_SECRET` if you want it, and `TRUST_PROXY=1` behind the proxy in step 5. No Google sign-in to set: on the machine, it is the machine's service account.
+4. Run it with systemd, so it starts with the machine and comes back if it stops: a unit with `EnvironmentFile=/etc/persistable.env`, `ExecStart=/usr/bin/node /opt/persistablejs/server.mjs`, `Restart=always`, and a user of its own. systemd stops it with SIGTERM, so it lets go of the lease at once on a restart.
+5. HTTPS, as above. A Cloudflare or Tailscale tunnel needs no open port and no address of your own. Caddy needs a domain pointed at the machine's address and a firewall rule for ports 80 and 443 (`gcloud compute firewall-rules create persistable-web --allow=tcp:80,tcp:443`).
