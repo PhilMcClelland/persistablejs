@@ -69,8 +69,10 @@
                                     create, update, delete or clear (the owner emptied the collection; no id), and
                                     object is the new state (absent for delete and clear, and for an object over
                                     8 KB as stored: GET it). Listeners only listen: one that sends anything but
-                                    a keep-alive "ping" is closed. One that came with a token hears nothing after
-                                    the token runs out: it is closed when there is next something to send.
+                                    a keep-alive "ping" is closed, and one that has
+                                    not pinged for 75 seconds is let go (persistable.js pings every 30). One
+                                    that came with a token hears nothing after the token runs out: both are
+                                    closed when there is next something to send or a listener asks for a place.
    and, with nothing after the space:
      DELETE /v1/s/<space>?all=1     remove everything in the space and drop its listeners (the owner only)
    The two wide deletes are refused (400) without ?all=1, and an address with an empty part or a slash on the end is
@@ -84,6 +86,7 @@
 
 import { route, SpaceRules, no, bytes, MAX_FEED_OBJECT } from './core.js';
 const MAX_LISTENERS = 200;
+const QUIET = 75000;   // a listener heard from (its keep-alive ping) less recently than this is let go, as server.mjs does
 
 export default {
   async fetch(request, env) {
@@ -116,10 +119,10 @@ export class Space {
   /* a listener: at most MAX_LISTENERS a space; one that came with a token is let go once the token has run out */
   listen(request, feed2, until) {
     if (request.headers.get('Upgrade') !== 'websocket' || typeof WebSocketPair === 'undefined') return no(426, 'open this address as a WebSocket');
-    if (this.ctx.getWebSockets && this.ctx.getWebSockets().filter(ws => !this.spent(ws)).length >= MAX_LISTENERS) return no(429, 'this space has all the listeners it can take');
+    if (this.ctx.getWebSockets && this.ctx.getWebSockets().filter(ws => !this.gone(ws)).length >= MAX_LISTENERS) return no(429, 'this space has all the listeners it can take');
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1], feed2 ? ['feed2'] : []);
-    if (until !== null && pair[1].serializeAttachment) pair[1].serializeAttachment({ until });
+    if (pair[1].serializeAttachment) pair[1].serializeAttachment({ until, at: Date.now() });
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
   /* Listeners that asked for feed=2 get what changed; the rest get the collection's name. A large object is left out
@@ -129,15 +132,26 @@ export class Space {
     const all = this.ctx.getWebSockets ? this.ctx.getWebSockets() : [];
     if (!all.length) return;
     const full = JSON.stringify({ collection, op, id, object: object && bytes(object) <= MAX_FEED_OBJECT ? object : undefined }), wantFull = new Set(this.ctx.getWebSockets('feed2'));
-    for (const ws of all) { if (this.spent(ws)) continue; try { ws.send(wantFull.has(ws) ? full : collection); } catch (_) { /* that listener has gone */ } }
+    for (const ws of all) { if (this.gone(ws)) continue; try { ws.send(wantFull.has(ws) ? full : collection); } catch (_) { /* that listener has gone */ } }
   }
-  /* A listener that came with a token is let go once the token has run out, and hears nothing from then on. It is
-     looked at whenever there is something to send or a new listener asks for a place: a quiet space sends nothing to anyone. */
-  spent(ws) {
+  /* Whether to let a listener go: one that came with a token once the token has run out, and one not heard from for
+     QUIET (a laptop shut, a network that dropped it without a word: Cloudflare may keep such a socket open, and dead
+     ones would fill the space's places). A page's client pings every 30 seconds; Cloudflare answers the ping without
+     waking the space and notes when (getWebSocketAutoResponseTimestamp). Looked at whenever there is something to
+     send or a new listener asks for a place, so nothing wakes a quiet space to do it. */
+  gone(ws) {
     let kept = null;
     try { kept = ws.deserializeAttachment ? ws.deserializeAttachment() : null; } catch (_) { kept = null; }
-    if (!kept || typeof kept.until !== 'number' || kept.until * 1000 > Date.now()) return false;
-    try { ws.close(4001, 'token ran out'); } catch (_) { /* already gone */ }
+    const now = Date.now();
+    if (kept && typeof kept.until === 'number' && kept.until * 1000 <= now) {
+      try { ws.close(4001, 'token ran out'); } catch (_) { /* already gone */ }
+      return true;
+    }
+    let pinged = null;
+    try { pinged = this.ctx.getWebSocketAutoResponseTimestamp ? this.ctx.getWebSocketAutoResponseTimestamp(ws) : null; } catch (_) { pinged = null; }
+    const heard = Math.max(kept && typeof kept.at === 'number' ? kept.at : 0, pinged ? +pinged : 0);
+    if (!heard || heard > now - QUIET) return false;   // a listener from before `at` was kept, never pinged: no way to tell
+    try { ws.close(1001, 'nothing heard'); } catch (_) { /* already gone */ }
     return true;
   }
   /* listeners only listen, so one that speaks is let go; its keep-alive "ping" is answered above and never gets here */

@@ -2,6 +2,10 @@
 
 Every file says its version in its first line, and a page can ask the client with `Persistable.version`. A deployed store runs whatever `worker.js` it was deployed with. After pulling a change to `worker.js`, deploy again; copy `persistable.js` again when it changes.
 
+## Unreleased
+
+- The Worker lets go of a listener it has not heard from for 75 seconds, as `server.mjs` does: a browser that vanished without closing (a laptop shut, a dropped network) no longer holds one of the space's 200 places. `persistable.js` pings every 30 seconds, so pages are unaffected; a script of your own that opens `_watch` must send `ping` at least once a minute. Nothing wakes a quiet space to do it: it is checked when there is a change to send or a listener asks for a place.
+
 ## 0.7.0
 
 One model for who may change what: the one rule is enforced in an open space, which strangers reach; inside a space reached by a key or a token, everyone is trusted. Pages, data and deployed stores keep working; what changes is that people let in by your site's tokens can now change each other's objects, as people holding a key always could. Deploy the Worker again; on Supabase, re-run `stores/supabase.sql`.

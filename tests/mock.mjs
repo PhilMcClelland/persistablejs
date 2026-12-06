@@ -50,11 +50,12 @@ function context() {
     storage: storage(), space: null, auto: null,
     acceptWebSocket(ws, tags = []) {
       ws.tags = tags; held.push(ws);
-      ws.hears = message => { if (ctx.auto && message === ctx.auto.request) ws.send(ctx.auto.response); else ctx.space.webSocketMessage(ws, message); };
+      ws.hears = message => { if (ctx.auto && message === ctx.auto.request) { ws.pinged = new Date(Date.now()); ws.send(ctx.auto.response); } else ctx.space.webSocketMessage(ws, message); };
       ws.ended = code => ctx.space.webSocketClose(ws, code);
     },
     getWebSockets(tag) { return held.filter(ws => !ws.closed && (tag === undefined || ws.tags.includes(tag))); },
-    setWebSocketAutoResponse(pair) { ctx.auto = pair; }
+    setWebSocketAutoResponse(pair) { ctx.auto = pair; },
+    getWebSocketAutoResponseTimestamp(ws) { return ws.pinged || null; }
   };
   return ctx;
 }

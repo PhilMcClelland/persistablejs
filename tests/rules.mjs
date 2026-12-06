@@ -130,6 +130,22 @@ await step('a space takes 200 listeners and refuses the next; a place comes back
   want(await call('ada', 'POST', to(feed, '_watch'), {}), 405, 'POST to _watch'); want(await call('ada', 'GET', to(feed, '_watch')), 426, 'GET without a WebSocket');
   for (const s of all.slice(1).concat(next)) s.close();
 });
+await step('a listener not heard from for 75 seconds is let go, when there is next something to send or a place is asked for; one that pings stays', async () => {
+  const quietFeed = name('quiet'), quietWs = to(quietFeed, '_watch').replace(/^http/, 'ws');
+  const real = Date.now, later = ms => { const t = real() + ms; Date.now = () => t; };
+  try {
+    const silent = await listen(quietWs), pinging = await listen(quietWs + '?feed=2');
+    later(50000); pinging.send('ping'); await settle();
+    later(80000);   // silent: 80 s since it opened; pinging: 30 s since its ping
+    want(await call('ada', 'POST', to(quietFeed, 'notes'), { id: 'q1', data: {} }), 201, 'create'); await settle();
+    if (!silent.closed || silent.closed.code !== 1001) throw new Error('the silent listener: ' + JSON.stringify(silent.closed) + ', heard ' + JSON.stringify(silent.heard));
+    if (pinging.closed || pinging.heard.filter(h => h !== 'pong').length !== 1) throw new Error('the pinging listener: ' + JSON.stringify(pinging.closed) + ' ' + JSON.stringify(pinging.heard));
+    later(200000);   // now the pinging one has gone quiet too, and a new listener asking for a place lets it go
+    const fresh = await listen(quietWs); if (fresh.closed) throw new Error('refused: ' + fresh.refused);
+    if (!pinging.closed || pinging.closed.code !== 1001) throw new Error('a quiet listener kept its place: ' + JSON.stringify(pinging.closed));
+    fresh.close();
+  } finally { Date.now = real; }
+});
 await step('with the key a listener hears the circle, and without the key hears nothing of it', async () => {
   const key = 'a-key-for-the-circle-0123456789';
   const reader = await listen(ws + '?feed=2&k=' + key), outside = await listen(ws + '?feed=2');
