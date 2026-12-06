@@ -2,13 +2,14 @@
 
 Every file says its version in its first line, and a page can ask the client with `Persistable.version`. A deployed store runs whatever `worker.js` it was deployed with. After pulling a change to `worker.js`, deploy again; copy `persistable.js` again when it changes.
 
-## Unreleased
+## 0.9.0
 
-`server.mjs` keeps its data in two more places, for organisations on Google. Pages, data and other stores are unchanged.
+`server.mjs` keeps its data in two more places, for organisations on Google, and hands over cleanly on a rolling deploy. Pages, data and other stores are unchanged: nothing to redeploy unless you want the new storage.
 
-- Firestore: `PERSISTABLE_DB=firestore://<project id>`. No package; signs in as the Cloud Run service, or with a key file in `GOOGLE_APPLICATION_CREDENTIALS`. One process per database, held by a lease; a new process listens at once (503 until it holds the lease) and a stopped one lets go, so a Cloud Run deploy hands over in seconds. See [docs/server.md](docs/server.md).
+- Firestore: `PERSISTABLE_DB=firestore://<project id>`. No package; on Google Cloud it signs in as the service's own account, elsewhere through `gcloud` (no key) or a key file. One process per database, held by a lease; a new process listens at once (503 until it holds the lease) and a stopped one lets go, so a Cloud Run deploy hands over in seconds. See [docs/server.md](docs/server.md).
 - A Google Sheet: `PERSISTABLE_DB=sheets://<spreadsheet id>`, shared with the service account. A readable tab of one row per object; the sheet is kept in memory and each change is one call to Google (about one a second at most). See [docs/server.md](docs/server.md).
-- Checks: `tests/golden.mjs --server --firestore` (on the emulator) and `--sheets` (on a stand-in for the API, `tests/fake-sheets.mjs`) check both keep exactly what the Worker keeps, and `tests/server.mjs` runs `verify.mjs` against each, in CI.
+- Google sign-in as Google's own libraries do it (Application Default Credentials), including acting as a service account with no key: new Google Cloud organisations turn key files off. `server.mjs` now listens at once and answers 503 until its storage is ready, and lets go of it on SIGTERM.
+- Checks: `tests/golden.mjs --server --firestore` (on the emulator) and `--sheets` (on a stand-in for the API, `tests/fake-sheets.mjs`) check both keep exactly what the Worker keeps, and `tests/server.mjs` runs `verify.mjs` against each, in CI. Both also passed `verify.mjs` against a real Firestore database and a real sheet.
 
 ## 0.8.0
 

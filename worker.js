@@ -1,4 +1,4 @@
-/*! Persistable.js 0.8.0 store · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
+/*! Persistable.js 0.9.0 store · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
 /* Persistable.js: a small JSON object store for prototypes, for a Cloudflare Worker. The rules are in core.js, which
    this file imports (wrangler bundles the two); this file is Cloudflare's part: a Durable Object per space, its
    storage, and its sleeping WebSockets.

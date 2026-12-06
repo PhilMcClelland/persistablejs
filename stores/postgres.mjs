@@ -1,4 +1,4 @@
-/*! Persistable.js 0.8.0 postgres · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
+/*! Persistable.js 0.9.0 postgres · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
 /* server.mjs keeping its data in Postgres: Cloud SQL, RDS, Neon, Azure, one on your NAS. Any number of server
    processes can share one database (several machines on Cloud Run or Fly, say).
      PERSISTABLE_DB=postgres://… node server.mjs     (the address carries a password: keep it in an env file)

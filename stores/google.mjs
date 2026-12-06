@@ -1,4 +1,4 @@
-/*! Persistable.js 0.8.0 google · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
+/*! Persistable.js 0.9.0 google · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
 /* Signing in to Google's APIs for stores/firestore.mjs and stores/sheets.mjs, with no package, as Google's own client
    libraries do (Application Default Credentials), looking in this order:
      1. GOOGLE_APPLICATION_CREDENTIALS, naming a credentials file (JSON)

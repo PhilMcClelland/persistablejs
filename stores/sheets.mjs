@@ -1,4 +1,4 @@
-/*! Persistable.js 0.8.0 sheets · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
+/*! Persistable.js 0.9.0 sheets · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
 /* server.mjs keeping its data in a Google Sheet, for an organisation that lives in Google Workspace: the data stays
    somewhere its people can see it, filter it and export it.
      PERSISTABLE_DB=sheets://<spreadsheet id> node server.mjs      the id is in the sheet's address: /d/<id>/edit
