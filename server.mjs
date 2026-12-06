@@ -9,8 +9,9 @@
    Settings, from the environment: PORT (8787 unless set), HOST (127.0.0.1 unless set; 0.0.0.0 to be reached from
    other machines), PERSISTABLE_DB (a file for SQLite, or a postgres:// address: stores/postgres.mjs),
    PERSISTABLE_WRITES (the most a client may send in writes in a minute, in MB; 10 unless set, 0 for no limit),
-   TRUST_PROXY (1 when it sits behind a proxy that sets X-Forwarded-For, so a client is told apart by that, not by
-   the proxy's address), and the Worker's own TOKEN_SECRET, ADMIN_SECRET and ALLOW_ORIGINS (worker.js's
+   TRUST_PROXY (how many proxies in front of it add to X-Forwarded-For, so a client is told apart by the address the
+   nearest one of them saw and not by the proxy's: 1 behind Caddy or on Cloud Run's own address, 2 behind Google's load
+   balancer), and the Worker's own TOKEN_SECRET, ADMIN_SECRET and ALLOW_ORIGINS (worker.js's
    header says what each does). Put it behind something that speaks HTTPS (Caddy, a tunnel, your host's proxy): pages
    on https:// cannot reach a store on plain http://, and secrets ride on every request.
 
@@ -189,6 +190,7 @@ export async function createStore({ env = process.env, db = env.PERSISTABLE_DB, 
   let sockets = 0;
   /* a notice, from this process or (on Postgres) another one, reaches the space's listeners here */
   storage.onNotice(n => {
+    if (n.op === 'lost') { for (const set of lines.values()) for (const l of [...set]) l.close(1012, 'listening again'); return; }
     const set = lines.get(n.space); if (!set) return;
     if (n.op === 'removed') { for (const l of [...set]) l.close(1000, 'cleared'); return; }
     const full = JSON.stringify({ collection: n.collection, op: n.op, id: n.id, object: n.object });
@@ -250,10 +252,12 @@ export async function createStore({ env = process.env, db = env.PERSISTABLE_DB, 
      of. Kept in this process: with several processes on one Postgres, each gives its own minute. */
   const most = (env.PERSISTABLE_WRITES === undefined ? 10 : Number(env.PERSISTABLE_WRITES)) * 1024 * 1024;
   const spent = new Map();   // client -> { minute, bytes }
-  const trust = env.TRUST_PROXY === '1' || env.TRUST_PROXY === 'true';
+  const hops = env.TRUST_PROXY === 'true' ? 1 : Math.max(0, Math.floor(Number(env.TRUST_PROXY) || 0));
   function allowed(req, size) {
     if (!(most > 0)) return true;
-    const forwarded = trust && String(req.headers['x-forwarded-for'] || '').split(',').pop().trim();
+    /* each proxy adds the address it saw to the end; anything before what the trusted ones added, a client could write */
+    const chain = hops ? String(req.headers['x-forwarded-for'] || '').split(',').map(a => a.trim()).filter(Boolean) : [];
+    const forwarded = chain.length >= hops ? chain[chain.length - hops] : chain[0];
     const who = forwarded || req.socket.remoteAddress || '?', minute = Math.floor(Date.now() / 60000);
     let s = spent.get(who);
     if (!s || s.minute !== minute) { s = { minute, bytes: 0 }; spent.set(who, s); }

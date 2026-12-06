@@ -72,11 +72,19 @@ function spaceStore(tx, space) {
 /* sql: a postgres.js connection */
 export async function postgresDriver(sql) {
   await setup(sql);
-  const heard = new Set();
-  await sql.listen(CHANNEL, text => { let n; try { n = JSON.parse(text); } catch (_) { return; } for (const h of heard) h(n); });
+  const heard = new Set(), queues = new Map();
+  /* A notice sent while the listening connection is down (the database restarting, a network blip) never comes, so
+     when it is made again every listener here is let go: a page's client reconnects and reads everything again. */
+  let listened = false;
+  await sql.listen(CHANNEL, text => { let n; try { n = JSON.parse(text); } catch (_) { return; } for (const h of heard) h(n); },
+    () => { if (listened) for (const h of heard) h({ op: 'lost' }); listened = true; });
   return {
-    async run(space, fn) {
-      return sql.begin(async tx => {
+    /* A space's requests in this process wait for each other here, before taking a connection: waiting on the
+       space's lock in the database while holding one, a busy space would hold the whole pool and stall the others.
+       The lock is for other processes. */
+    run(space, fn) {
+      const before = queues.get(space) || Promise.resolve();
+      const run = before.then(() => sql.begin(async tx => {
         await tx`select pg_advisory_xact_lock(hashtextextended(${space}, 0))`;
         const store = spaceStore(tx, space);
         const [answer, notices] = await fn(store);
@@ -85,7 +93,11 @@ export async function postgresDriver(sql) {
           return bytes(text) <= MAX_NOTICE ? text : JSON.stringify(Object.assign({}, n, { object: undefined }));
         }));
         return answer;
-      });
+      }));
+      const settled = run.then(() => null, () => null);
+      queues.set(space, settled);
+      settled.then(() => { if (queues.get(space) === settled) queues.delete(space); });
+      return run;
     },
     onNotice(h) { heard.add(h); },
     dump: async name => Object.fromEntries((await sql`select k, v from persistable_kv.kv where space = ${name} order by k`).map(r => [r.k, JSON.parse(r.v)])),
@@ -94,7 +106,9 @@ export async function postgresDriver(sql) {
 }
 
 /* from an address: loads postgres.js, which only this needs */
-export async function connect(url, { pool = 4 } = {}) {
+/* pool: connections for requests (PERSISTABLE_PG_POOL, 4 unless set); one more listens. Small database tiers allow
+   few connections, and each process takes pool + 1. */
+export async function connect(url, { pool = Number(process.env.PERSISTABLE_PG_POOL) || 4 } = {}) {
   let postgres;
   try { postgres = (await import('postgres')).default; }
   catch (_) { throw new Error('persistable: keeping data in Postgres needs the postgres.js package: npm install postgres (beside server.mjs)'); }

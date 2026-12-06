@@ -100,9 +100,14 @@ await check('a second process on the same file is refused, saying why', async ()
 await check('a client that writes too much in a minute is told to wait (429), and others are not', async () => {
   const store = await createStore({ env: Object.assign({}, env, { PERSISTABLE_WRITES: '0.05', TRUST_PROXY: '1' }) }), at = await store.listen(0, '127.0.0.1');
   const post = from => fetch('http://127.0.0.1:' + at.port + '/v1/s/limit/things', { method: 'POST', headers: { Authorization: 'Bearer ' + 'k'.repeat(20), 'Content-Type': 'application/json', 'X-Forwarded-For': from }, body: JSON.stringify({ data: { pad: 'x'.repeat(10000) } }) });
-  const codes = []; for (let i = 0; i < 8; i++) codes.push((await post('10.0.0.1')).status);
+  /* the same client each time, putting a different made-up address in front: only what the proxy added counts */
+  const codes = []; for (let i = 0; i < 8; i++) codes.push((await post('192.0.2.' + i + ', 10.0.0.1')).status);
   const other = (await post('10.0.0.2')).status, read = (await fetch('http://127.0.0.1:' + at.port + '/v1/s/limit/things', { headers: { Authorization: 'Bearer ' + 'k'.repeat(20), 'X-Forwarded-For': '10.0.0.1' } })).status;
   await store.close();
+  const two = await createStore({ env: Object.assign({}, env, { PERSISTABLE_WRITES: '0.05', TRUST_PROXY: '2' }) }), at2 = await two.listen(0, '127.0.0.1');
+  const behindBalancer = []; for (let i = 0; i < 8; i++) behindBalancer.push((await fetch('http://127.0.0.1:' + at2.port + '/v1/s/limit/things', { method: 'POST', headers: { Authorization: 'Bearer ' + 'k'.repeat(20), 'Content-Type': 'application/json', 'X-Forwarded-For': '192.0.2.' + i + ', 10.0.0.9, 35.191.0.' + i }, body: JSON.stringify({ data: { pad: 'x'.repeat(10000) } }) })).status);
+  await two.close();
+  if (behindBalancer[7] !== 429) throw new Error('behind two proxies, one client got ' + behindBalancer.join(' '));
   if (!codes.slice(0, 4).every(c => c === 201) || codes[7] !== 429 || other !== 201 || read !== 200) throw new Error('writes ' + codes.join(' ') + ', another client ' + other + ', a read ' + read);
 });
 /* Postgres only: several processes share one database (Cloud Run, Fly). Two stores here have connections of their
@@ -117,6 +122,35 @@ if (PG) {
     await one.close(); await two.close();
     if (answers.some(r => r.status !== 201) || objects !== 200 || kept['n:things'] !== 200) throw new Error(objects + ' objects, counter says ' + kept['n:things']);
   });
+  const other = (await import('postgres')).default(PG, { max: 1, onnotice: () => {} });
+  await check('in Postgres, one busy space does not stall the others', async () => {
+    /* a lock on space A held elsewhere (another process mid-request): A's writes wait, and B's must not wait behind them */
+    const store = await createStore({ env, db: PG }), A = 'held-' + run, B = 'free-' + run;
+    const post = space => store.fetch(new Request('http://store/v1/s/' + space + '/things', { method: 'POST', headers: { Authorization: 'Bearer ' + 'k'.repeat(20), 'Content-Type': 'application/json' }, body: '{"data":{}}' }));
+    let release; const held = other.reserve().then(async c => { await c`select pg_advisory_lock(hashtextextended(${A}, 0))`; await new Promise(r => { release = r; }); await c`select pg_advisory_unlock(hashtextextended(${A}, 0))`; c.release(); });
+    while (!release) await wait(20);
+    const waiting = Array.from({ length: 6 }, () => post(A));
+    await wait(100);
+    const t0 = Date.now(), b = await Promise.race([post(B), wait(2000).then(() => null)]), took = Date.now() - t0;
+    release(); await held; const as = await Promise.all(waiting); await store.close();
+    if (!b || b.status !== 201) throw new Error('a write to another space waited ' + took + ' ms and more');
+    if (as.some(r => r.status !== 201)) throw new Error('the held space\'s writes answered ' + as.map(r => r.status).join(' '));
+  });
+  await check('in Postgres, listeners are let go when the listening connection drops, and new ones still hear', async () => {
+    const store = await createStore({ env, db: PG }), at = await store.listen(0, '127.0.0.1'), space = 'drop-' + run;
+    const open = () => new Promise(r => { const ws = new WebSocket('ws://127.0.0.1:' + at.port + '/v1/s/' + space + '/_watch?feed=2'); ws.heard = []; ws.onmessage = e => ws.heard.push(String(e.data)); ws.onclose = e => { ws.closedWith = e.code; }; ws.onopen = () => r(ws); });
+    const first = await open();
+    await other`select pg_terminate_backend(pid) from pg_stat_activity where query ilike 'listen%' and pid <> pg_backend_pid()`;
+    for (let i = 0; i < 100 && first.closedWith === undefined; i++) await wait(50);
+    if (first.closedWith === undefined) { await store.close(); throw new Error('the listener was not let go'); }
+    const second = await open();
+    for (let i = 0; i < 100; i++) {
+      await fetch('http://127.0.0.1:' + at.port + '/v1/s/' + space + '/things', { method: 'POST', headers: { Authorization: 'Bearer ' + 'k'.repeat(20), 'Content-Type': 'application/json' }, body: '{"data":{}}' });
+      await wait(100); if (second.heard.length) break;
+    }
+    second.close(); await store.close();
+    if (!second.heard.length) throw new Error('a new listener heard nothing after the connection came back');
+  });
   await check('in Postgres, a listener on one store hears a change made through another', async () => {
     const one = await createStore({ env, db: PG }), two = await createStore({ env, db: PG }), space = 'heard-' + run;
     const a = await one.listen(0, '127.0.0.1'), b = await two.listen(0, '127.0.0.1'), heard = [];
@@ -128,6 +162,7 @@ if (PG) {
     ws.close(); await one.close(); await two.close();
     if (!heard.length || heard[0].id !== made.id || !heard[0].object || heard[0].object.data.hello !== 1) throw new Error('heard ' + JSON.stringify(heard));
   });
+  await other.end();
 }
 fs.rmSync(dir, { recursive: true, force: true });
 console.log(failed ? '\n' + failed + ' check(s) failed.' : '\nAll server checks passed.');
