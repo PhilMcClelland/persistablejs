@@ -278,8 +278,11 @@ export class SpaceRules {
     const url = new URL(request.url), parts = url.pathname.split('/').slice(1).map(decodeURIComponent);
     const collection = parts[3], id = parts[4], method = request.method;
     const admin = request.headers.get('X-Persistable-Admin') === '1';   // the owner (ADMIN_SECRET): may read, change and delete anything
-    const trusted = admin || url.searchParams.has('k');   // a keyed space: everyone who got this far was given the key
     const byToken = request.headers.has('X-Persistable-Until');
+    /* Who may change anyone's words: everyone in a trusted space, one reached with a key (they were given it) or a token
+       (the site vouched for them). Inside, that is manners: each object records who made it, for a page to show. The
+       one rule is enforced only in an open space, which strangers reach. A token that only reads is held to that below. */
+    const trusted = admin || url.searchParams.has('k') || byToken;
     const reading = !admin && request.headers.get('X-Persistable-Read') === '1';   // a token that only reads: may look and listen, nothing else
     const wide = url.searchParams.getAll('all').join() === '1';   // a delete of more than one object has to say it means it
     if (reading && method !== 'GET') return no(403, 'this token only reads');

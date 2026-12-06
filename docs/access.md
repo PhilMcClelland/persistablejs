@@ -8,9 +8,9 @@ The store has no accounts. What it sees is one of three things, and that decides
 | --- | --- | --- |
 | Nothing (the default) | Anyone who knows the store's address and the space's name | The one rule, enforced: only an object's creator changes its `data` or deletes it |
 | A key | Only whoever has the key | Everyone is trusted: anyone may change or delete anything |
-| A token from your own site | Only the visitors your site's server vouches for, each in the space it names | The one rule, enforced, for each person the site names |
+| A token from your own site | Only the visitors your site's server vouches for, each in the space it names | Everyone is trusted, as with a key (a token that only reads still only reads) |
 
-The line around a space is always hard: without the key or the token, the store gives you a different, empty space. Inside, the default is for strangers, so the rule is enforced; a key is for people you chose, so it is manners.
+The line around a space is always hard: without the key or the token, the store gives you a different, empty space. Inside, an open space is for strangers, so the rule is enforced; a key or a token is for people you chose or your site let in, so it is manners. Each object records who made it either way, for a page to show.
 
 ### No key
 
@@ -79,7 +79,7 @@ The client asks for a token when it first needs one and again shortly before eac
 **What it gives you.**
 
 - A space reached by token is its own. The same name with no token, or with a key, is a different and separate space, so nobody gets in by guessing a name, and one audience cannot ask for another's.
-- The one rule holds inside it, as it does with no key: only an object's creator changes its `data` or deletes it. A keyed space trusts everyone who holds the key; this does not have to, because the store is told who each person is.
+- Inside, everyone the site let in is trusted, as in a keyed space: anyone may change or delete anything. Each object records who made it, under the site's own name for them, so a page can show authors and offer "edit" only on your own; that is manners, not enforcement. What the site said is still held to: a token that only reads cannot write, a token for one space reaches no other, and only the owner's token removes a space or clears a collection.
 - Access ends by itself. Stop handing someone tokens (they signed out, the password changed) and the last one they hold stops working within its `seconds`. There is nothing to rotate and no data to move. There is also no way to end one sooner, which is why they are short.
 
 **What it does not.**

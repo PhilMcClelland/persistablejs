@@ -278,7 +278,7 @@ end $$;
 --     read key', a line break and the key, in hex, as worker.js names one (tests/circle.mjs fixes the value for one
 --     key). Everyone holding the key is trusted: anyone may change `data` or delete.
 --   A token: the space it names with a line break and 'token' after it (no circle's name is 5 characters), reached no
---     other way. The person is who the site says, keyed with the store's random value; the one rule holds. A token
+--     other way. The person is who the site says, keyed with the store's random value; everyone inside is trusted, as with a key. A token
 --     that only reads may not write, and the owner's token may change and delete anything. A page with a token does not
 --     sign in: it calls with the publishable key alone, so the token is the only thing that can be refused.
 --   `spender` is whose count a write is added to (persistable_allow): the signed-in user, or the person the token names.
@@ -297,7 +297,8 @@ begin
     if (v_told->>'owner')::boolean then return json_build_object('place', v_place, 'who', 'owner', 'trusted', true, 'read', false, 'spender', 'token-owner' || E'\n' || v_place); end if;
     select salt into v_salt from public.persistable_settings where one;
     v_who := substr(encode(extensions.hmac(convert_to(v_place || E'\n' || 'person' || E'\n' || (v_told->>'person'), 'UTF8'), v_salt, 'sha256'), 'hex'), 1, 32);
-    return json_build_object('place', v_place, 'who', v_who, 'trusted', false, 'read', (v_told->>'read')::boolean, 'spender', 'token' || E'\n' || v_who);
+    -- the site vouched for this person: a trusted space, as a keyed one is (a token that only reads still only reads)
+    return json_build_object('place', v_place, 'who', v_who, 'trusted', true, 'read', (v_told->>'read')::boolean, 'spender', 'token' || E'\n' || v_who);
   end if;
   -- without a token, who someone is comes from their sign-in; with none, an owner check would compare with nothing
   if auth.uid() is null then perform public.persistable_no(401, 'sign in first (an anonymous sign-in counts), or send a token'); end if;

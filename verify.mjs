@@ -142,7 +142,12 @@ else {
   let theirs;
   await step('with a token, the store takes the site\'s word for the space and the person', async () => { await eve.ready(); const me = await eve.me(), again = await by('eve').me(); if (eve.space !== space || me.name !== 'Eve' || me.id !== again.id || me.id === (await fay.me()).id) throw new Error('unexpected: ' + JSON.stringify(me)); });
   await step('a space reached by token is its own', async () => { theirs = await things(eve).create({ label: 'by token' }); const inside = await things(fay).list(), outside = await things(person()).list(); if (inside.length !== 1 || outside.some(o => o.id === theirs.id)) throw new Error('inside ' + inside.length + ', outside ' + outside.length); });
-  await step('with a token, someone else still cannot change its data or delete it', async () => { await refuses('changing another person\'s data', 403, () => things(fay).update(theirs.id, { label: 'hijacked' })); await refuses('deleting another person\'s object', 403, () => things(fay).remove(theirs.id)); });
+  await step('with a token, everyone the site let in is trusted: someone else changes the data and deletes, and the object still says who made it', async () => {
+    const changed = await things(fay).update(theirs.id, { label: 'changed by fay' });
+    if (changed.data.label !== 'changed by fay' || changed.owner !== theirs.owner) throw new Error('after the change: ' + JSON.stringify(changed).slice(0, 200));
+    const spare = await things(eve).create({ label: 'to go' }); await things(fay).remove(spare.id);
+    if ((await things(eve).list()).some(o => o.id === spare.id)) throw new Error('fay could not delete eve\'s object');
+  });
   /* every store reads a token by the same rules: each of these is turned away, with the same status */
   const crypto = await import('node:crypto'), b64 = v => Buffer.from(typeof v === 'string' ? v : JSON.stringify(v)).toString('base64url');
   const signed = (claim, head = { alg: 'HS256', typ: 'JWT' }, secret = SECRET) => { const top = b64(head) + '.' + b64(claim); return top + '.' + crypto.createHmac('sha256', secret).update(top).digest('base64url'); };
@@ -205,10 +210,10 @@ if (!worker) {
   if (!PRIVATE) console.log('  --   tokens signed with a private key not checked further: to check them, put the private key (newkey.mjs) in the environment as TOKEN_PRIVATE_KEY');
   else {
     const signed = (who, more) => ctx.Persistable({ url, fetch, WebSocket: null, token: () => token(PRIVATE, Object.assign({ space: space + '-es', person: who }, more)) });
-    await step('a person with a token signed by the site\'s private key writes, and another reads it', async () => {
+    await step('a person with a token signed by the site\'s private key writes, and another reads and changes it', async () => {
       const one = signed('gus'), two = signed('hal'), x = await one.collection('things').create({ via: 'es256' });
       const seen = await two.collection('things').list(); if (!seen.some(o => o.id === x.id)) throw new Error('the other person does not see it');
-      await refuses('another person changing it', 403, () => two.collection('things').update(x.id, { via: 'changed' }));
+      const changed = await two.collection('things').update(x.id, { via: 'changed' }); if (changed.owner !== x.owner) throw new Error('the change took the author away');
     });
     await step('a token signed with the private key that only reads changes nothing', async () => { await refuses('a reader writing', 403, () => signed('ivy', { read: true }).collection('things').create({})); });
   }

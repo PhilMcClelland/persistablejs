@@ -41,10 +41,12 @@ await step('before the first token nothing is known; after ready() the space and
   if (again.id !== me.id || other.id === me.id || 'name' in other) throw new Error('the same person should be the same id, and another person another');
 });
 await step('a person writes, and another reads it', async () => { made = await notes(ada).create({ text: 'hello' }, { open: { done: false } }); const all = await notes(ben).list(); if (all.length !== 1 || all[0].owner !== (await ada.me()).id) throw new Error(JSON.stringify(all)); });
-await step('the one rule holds: another person changes the open part, and not the words, and cannot delete', async () => {
+await step('inside, everyone the site let in is trusted: another person changes the words and deletes, and the object still says who made it', async () => {
   await notes(ben).setOpen(made.id, { done: true });
-  await refused('changing the words', () => notes(ben).update(made.id, { text: 'defaced' }), 403);
-  await refused('deleting', () => notes(ben).remove(made.id), 403);
+  const changed = await notes(ben).update(made.id, { text: 'edited by ben' });
+  if (changed.data.text !== 'edited by ben' || changed.owner !== (await ada.me()).id) throw new Error('after ben\'s change: ' + JSON.stringify(changed));
+  const spare = await notes(ada).create({ text: 'to go' }); await notes(ben).remove(spare.id);
+  if ((await notes(ada).list()).some(o => o.id === spare.id)) throw new Error('ben could not delete ada\'s note');
   const one = await notes(ada).update(made.id, { text: 'hello again' }); if (one.data.text !== 'hello again' || one.open.done !== true) throw new Error(JSON.stringify(one));
 });
 await step('a Bearer secret sent along does not change who the person is', async () => {
@@ -63,7 +65,7 @@ await step('headers a caller sends cannot stand in for a token', async () => {
   const w = await mock(at('probe'), { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, h), body: '{"data":{}}' }); if (w.status !== 201) throw new Error('a made-up read header stopped a write in the open space: ' + w.status);
   const t = await token(SECRET, { space: SPACE, person: 'ben' });
   const me = await (await mock(at('_me', t), { headers: h })).json(); if (me.id !== (await ben.me()).id) throw new Error('a header changed who ben is');
-  const r2 = await mock(at('notes/' + made.id, t), { method: 'DELETE', headers: h }); if (r2.status !== 403) throw new Error('a header made ben the owner: ' + r2.status);
+  const r2 = await mock(at('_collections', t), { headers: h }); if (r2.status !== 403) throw new Error('a header made ben the owner: ' + r2.status);
 });
 await step('a token that is not the site\'s is refused, whatever it says', async () => {
   const broken = b64({ alg: 'HS256' }) + '.' + b64('{');

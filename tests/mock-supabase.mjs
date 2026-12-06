@@ -57,7 +57,7 @@ function access(uid, a) {
   if (hasToken) {
     const t = told(typeof a.token === 'string' ? a.token : '', a.space), where = a.space + '\ntoken';
     if (t.owner) return { where, me: 'owner', trusted: true, read: false };
-    return { where, me: crypto.createHmac('sha256', salt).update(where + '\nperson\n' + t.person).digest('hex').slice(0, 32), trusted: false, read: t.read };
+    return { where, me: crypto.createHmac('sha256', salt).update(where + '\nperson\n' + t.person).digest('hex').slice(0, 32), trusted: true, read: t.read };
   }
   if (!uid) no(401, 'sign in first (an anonymous sign-in counts), or send a token');
   const where = older.on ? a.space : place(a.space, a.key);

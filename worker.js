@@ -38,8 +38,9 @@
      owner: true                optional: this caller is the owner in this space (see below); `sub` is then optional
    Add ?token=<token> to any address. The space in the address has to be the token's. A space reached by token is separate
    from the same name reached without one, or with a key, and can be reached in no other way: nobody gets in by
-   guessing its name. Who a person is comes from `sub`, not from a secret the browser made up, and the one rule holds
-   as it does with no key: only whoever created an object changes its `data` or deletes it. There is no list of
+   guessing its name. Who a person is comes from `sub`, not from a secret the browser made up. Inside, everyone the site
+   let in is trusted, as in a keyed space: anyone may change or delete anything, and each object still records who made
+   it (manners, not enforcement). A token that only reads still only reads. There is no list of
    tokens and no way to take one back; a token stops working when it runs out, which is why it cannot last long.
    `token` is the store's word on every address: one that is not a token is refused, not ignored.
    token.mjs in this repository makes them. With neither set, every token is refused.
