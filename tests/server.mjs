@@ -1,14 +1,17 @@
 // The store on a machine of your own (server.mjs), checked as a deployed store is: it starts on a free port, in memory
 // and then on a SQLite file, and verify.mjs runs every check against it, tokens included.
 //   node tests/server.mjs
+//   PERSISTABLE_PG=postgres://… node tests/server.mjs    and in Postgres too (needs postgres.js: npm install --no-save postgres)
 import { spawn } from 'node:child_process'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 const here = path.dirname(fileURLToPath(import.meta.url)), root = path.join(here, '..');
 const { createStore } = await import(path.join(root, 'server.mjs'));
 const env = { TOKEN_SECRET: crypto.randomBytes(24).toString('hex'), ADMIN_SECRET: crypto.randomBytes(16).toString('hex') };
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'persistable-server-'));
+const PG = process.env.PERSISTABLE_PG, run = Date.now().toString(36);
+const where = name => [['in memory', undefined], ['on a SQLite file', path.join(dir, name)]].concat(PG ? [['in Postgres', PG]] : []);
 let failed = 0;
-for (const [what, db] of [['in memory', undefined], ['on a SQLite file', path.join(dir, 'store.db')]]) {
+for (const [what, db] of where('store.db')) {
   const store = await createStore({ env, db }), at = await store.listen(0, '127.0.0.1');
   const out = await new Promise(done => {
     const p = spawn(process.execPath, [path.join(root, 'verify.mjs'), 'http://127.0.0.1:' + at.port], { env: Object.assign({}, process.env, { TOKEN_SECRET: env.TOKEN_SECRET }), stdio: ['ignore', 'pipe', 'pipe'] });
@@ -22,14 +25,15 @@ for (const [what, db] of [['in memory', undefined], ['on a SQLite file', path.jo
 }
 /* one request at a time per space: many writes at once, to one collection and to another space between them, and
    the counters still say exactly what is there (two requests interleaved would count from the same number) */
-for (const [what, db] of [['in memory', undefined], ['on a SQLite file', path.join(dir, 'busy.db')]]) {
+for (const [what, db] of where('busy.db')) {
   const store = await createStore({ env, db, slow: true }), secret = 'busy-secret-' + 'z'.repeat(12);   // slow: reads wait a turn, so overlapping requests would show
   const post = (space, i) => store.fetch(new Request('http://store/v1/s/' + space + '/things', { method: 'POST', headers: { Authorization: 'Bearer ' + secret, 'Content-Type': 'application/json' }, body: JSON.stringify({ data: { i, pad: 'x'.repeat(i % 7 * 50) } }) }));
-  const answers = await Promise.all(Array.from({ length: 200 }, (_, i) => post(i % 2 ? 'busy-a' : 'busy-b', i)));
+  const A = 'busy-a-' + run, B = 'busy-b-' + run;
+  const answers = await Promise.all(Array.from({ length: 200 }, (_, i) => post(i % 2 ? A : B, i)));
   const bad = answers.filter(r => r.status !== 201).length, problems = [];
   if (bad) problems.push(bad + ' writes refused');
-  for (const space of ['busy-a', 'busy-b']) {
-    const kept = store.dump(space), objects = Object.keys(kept).filter(k => k.startsWith('o:things:'));
+  for (const space of [A, B]) {
+    const kept = await store.dump(space), objects = Object.keys(kept).filter(k => k.startsWith('o:things:'));
     const sum = objects.reduce((n, k) => n + new TextEncoder().encode(JSON.stringify(kept[k])).length, 0);
     if (kept['n:things'] !== objects.length || objects.length !== 100) problems.push(space + ': ' + objects.length + ' objects, counter says ' + kept['n:things']);
     if (kept['b:things'] !== sum) problems.push(space + ': ' + sum + ' bytes, counter says ' + kept['b:things']);
@@ -93,6 +97,38 @@ await check('a second process on the same file is refused, saying why', async ()
   await first.close();
   if (!why || !/in use by another process/.test(why.message)) throw new Error(why ? why.message : 'the second one opened it');
 });
+await check('a client that writes too much in a minute is told to wait (429), and others are not', async () => {
+  const store = await createStore({ env: Object.assign({}, env, { PERSISTABLE_WRITES: '0.05', TRUST_PROXY: '1' }) }), at = await store.listen(0, '127.0.0.1');
+  const post = from => fetch('http://127.0.0.1:' + at.port + '/v1/s/limit/things', { method: 'POST', headers: { Authorization: 'Bearer ' + 'k'.repeat(20), 'Content-Type': 'application/json', 'X-Forwarded-For': from }, body: JSON.stringify({ data: { pad: 'x'.repeat(10000) } }) });
+  const codes = []; for (let i = 0; i < 8; i++) codes.push((await post('10.0.0.1')).status);
+  const other = (await post('10.0.0.2')).status, read = (await fetch('http://127.0.0.1:' + at.port + '/v1/s/limit/things', { headers: { Authorization: 'Bearer ' + 'k'.repeat(20), 'X-Forwarded-For': '10.0.0.1' } })).status;
+  await store.close();
+  if (!codes.slice(0, 4).every(c => c === 201) || codes[7] !== 429 || other !== 201 || read !== 200) throw new Error('writes ' + codes.join(' ') + ', another client ' + other + ', a read ' + read);
+});
+/* Postgres only: several processes share one database (Cloud Run, Fly). Two stores here have connections of their
+   own, as two processes would: writes through both at once to one space still count right, and a listener on one
+   hears a change made through the other. */
+if (PG) {
+  await check('in Postgres, two stores on one database: 200 writes at once through both, and the counters agree', async () => {
+    const one = await createStore({ env, db: PG }), two = await createStore({ env, db: PG }), space = 'shared-' + run;
+    const post = (store, i) => store.fetch(new Request('http://store/v1/s/' + space + '/things', { method: 'POST', headers: { Authorization: 'Bearer ' + 'k'.repeat(20), 'Content-Type': 'application/json' }, body: JSON.stringify({ data: { i } }) }));
+    const answers = await Promise.all(Array.from({ length: 200 }, (_, i) => post(i % 2 ? one : two, i)));
+    const kept = await one.dump(space), objects = Object.keys(kept).filter(k => k.startsWith('o:things:')).length;
+    await one.close(); await two.close();
+    if (answers.some(r => r.status !== 201) || objects !== 200 || kept['n:things'] !== 200) throw new Error(objects + ' objects, counter says ' + kept['n:things']);
+  });
+  await check('in Postgres, a listener on one store hears a change made through another', async () => {
+    const one = await createStore({ env, db: PG }), two = await createStore({ env, db: PG }), space = 'heard-' + run;
+    const a = await one.listen(0, '127.0.0.1'), b = await two.listen(0, '127.0.0.1'), heard = [];
+    const ws = new WebSocket('ws://127.0.0.1:' + a.port + '/v1/s/' + space + '/_watch?feed=2'); ws.onmessage = e => heard.push(JSON.parse(String(e.data)));
+    await new Promise(r => { ws.onopen = r; });
+    const r = await fetch('http://127.0.0.1:' + b.port + '/v1/s/' + space + '/things', { method: 'POST', headers: { Authorization: 'Bearer ' + 'k'.repeat(20), 'Content-Type': 'application/json' }, body: '{"data":{"hello":1}}' });
+    const made = await r.json();
+    for (let i = 0; i < 40 && !heard.length; i++) await wait(50);
+    ws.close(); await one.close(); await two.close();
+    if (!heard.length || heard[0].id !== made.id || !heard[0].object || heard[0].object.data.hello !== 1) throw new Error('heard ' + JSON.stringify(heard));
+  });
+}
 fs.rmSync(dir, { recursive: true, force: true });
 console.log(failed ? '\n' + failed + ' check(s) failed.' : '\nAll server checks passed.');
 process.exit(failed ? 1 : 0);

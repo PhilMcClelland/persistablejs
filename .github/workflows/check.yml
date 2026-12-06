@@ -7,6 +7,14 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    # a throwaway Postgres, for the server's Postgres storage (trust: no password, nothing reaches it from outside the job)
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -24,6 +32,16 @@ jobs:
         run: node tests/golden.mjs --server && node tests/golden.mjs --server --sqlite
       - name: The server on a machine of your own, checked as a deployed store (in memory and on SQLite)
         run: node tests/server.mjs
+      - name: postgres.js, for the server's Postgres storage (only it needs a package; not saved anywhere)
+        run: npm install --no-save --no-package-lock postgres@3.4.7
+      - name: The server keeping its data in Postgres keeps exactly what the Worker keeps
+        run: node tests/golden.mjs --server --postgres
+        env:
+          PERSISTABLE_PG: postgres://postgres@127.0.0.1:5432/postgres
+      - name: The server in Postgres, checked as a deployed store, and two servers sharing one database
+        run: node tests/server.mjs
+        env:
+          PERSISTABLE_PG: postgres://postgres@127.0.0.1:5432/postgres
       - name: The rules run the same on Node, Deno and Bun
         run: node tests/portable.mjs
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5

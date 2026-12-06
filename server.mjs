@@ -7,7 +7,10 @@
      PERSISTABLE_DB=./persistable.db node server.mjs   kept in one SQLite file
 
    Settings, from the environment: PORT (8787 unless set), HOST (127.0.0.1 unless set; 0.0.0.0 to be reached from
-   other machines), PERSISTABLE_DB, and the Worker's own TOKEN_SECRET, ADMIN_SECRET and ALLOW_ORIGINS (worker.js's
+   other machines), PERSISTABLE_DB (a file for SQLite, or a postgres:// address: stores/postgres.mjs),
+   PERSISTABLE_WRITES (the most a client may send in writes in a minute, in MB; 10 unless set, 0 for no limit),
+   TRUST_PROXY (1 when it sits behind a proxy that sets X-Forwarded-For, so a client is told apart by that, not by
+   the proxy's address), and the Worker's own TOKEN_SECRET, ADMIN_SECRET and ALLOW_ORIGINS (worker.js's
    header says what each does). Put it behind something that speaks HTTPS (Caddy, a tunnel, your host's proxy): pages
    on https:// cannot reach a store on plain http://, and secrets ride on every request.
 
@@ -20,7 +23,7 @@
    database file. */
 import http from 'node:http'; import crypto from 'node:crypto'; import { fileURLToPath } from 'node:url';
 import { route, SpaceRules, no, bytes, MAX_FEED_OBJECT } from './core.js';
-const MAX_LISTENERS = 200, MAX_SPACES_AWAKE = 10000;
+const MAX_LISTENERS = 200;
 
 /* ---- storage: by key, per space (see the top of core.js), with a request's writes held until it ends ---- */
 export function memoryDriver() {
@@ -99,6 +102,36 @@ function spaceStore(driver, space, slow) {
   };
 }
 
+/* What the server asks of any storage: run(space, fn) runs fn(store) as one whole request on that space, one at a
+   time per space, and keeps its writes only if fn returns; fn gives back [answer, notices], and the notices reach
+   onNotice's listeners (in every process that shares the storage) only once the writes are kept. A driver that keeps
+   keys in this process (memory, SQLite) gets that from queued(): a queue per space, and its writes held to the end.
+   stores/postgres.mjs does it in the database, so any number of processes can share one. */
+export function queued(keys, { slow = false } = {}) {
+  const queues = new Map(), heard = new Set();
+  return {
+    run(space, fn) {
+      const before = queues.get(space) || Promise.resolve();
+      const run = before.then(async () => {
+        const store = spaceStore(keys, space, slow);
+        try {
+          const [answer, notices] = await fn(store);
+          store.commit();
+          for (const n of notices) for (const h of heard) h(n);
+          return answer;
+        } catch (e) { store.drop(); throw e; }
+      });
+      const settled = run.then(() => null, () => null);
+      queues.set(space, settled);
+      settled.then(() => { if (queues.get(space) === settled) queues.delete(space); });
+      return run;
+    },
+    onNotice(h) { heard.add(h); },
+    dump: async name => Object.fromEntries(keys.scan(name, '').map(([k, v]) => [k, JSON.parse(v)])),
+    close: async () => { if (keys.close) keys.close(); }
+  };
+}
+
 /* ---- WebSockets, server side, as small as the store needs: text frames, ping and pong, close ---- */
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 function frame(op, payload) {
@@ -146,62 +179,58 @@ class Line {
 
 /* ---- the store: spaces woken on demand, each with its rules, its queue and its listeners ---- */
 export async function createStore({ env = process.env, db = env.PERSISTABLE_DB, slow = false, driver = null, quiet = 75000 } = {}) {
-  /* driver: anything with read, scan, commit and spaces, as memoryDriver below has: where else a space's keys could live */
-  driver = driver || (db ? await sqliteDriver(db) : memoryDriver());
-  const awake = new Map(), waiting = new Map();   // name -> { rules, store, lines, queue };  socket number -> raw socket
+  /* driver: memoryDriver()'s shape (keys in this process), or one with run() (stores/postgres.mjs) */
+  let storage;
+  if (driver && driver.run) storage = driver;
+  else if (driver) storage = queued(driver, { slow });
+  else if (db && /^postgres(ql)?:\/\//.test(db)) storage = await (await import('./stores/postgres.mjs')).connect(db);
+  else storage = queued(db ? await sqliteDriver(db) : memoryDriver(), { slow });
+  const lines = new Map(), waiting = new Map();   // space -> Set of lines;  socket number -> raw socket
   let sockets = 0;
-  function space(name) {
-    let s = awake.get(name);
-    if (s) { awake.delete(name); awake.set(name, s); return s; }   // most recently used last
-    const store = spaceStore(driver, name, slow), lines = new Set();
-    s = { store, lines, queue: Promise.resolve(), busy: 0, told: [] };
-    s.rules = new SpaceRules(store, {
-      /* held until the request's writes are committed, so nobody hears of a change that was not kept; sent by say() */
-      tell(collection, op, id, object) { s.told.push([collection, op, id, object]); },
-      say(collection, op, id, object) {
-        const full = JSON.stringify({ collection, op, id, object: object && bytes(object) <= MAX_FEED_OBJECT ? object : undefined });
-        for (const l of lines) { if (l.spent()) continue; l.send(l.feed2 ? full : collection); }
-      },
+  /* a notice, from this process or (on Postgres) another one, reaches the space's listeners here */
+  storage.onNotice(n => {
+    const set = lines.get(n.space); if (!set) return;
+    if (n.op === 'removed') { for (const l of [...set]) l.close(1000, 'cleared'); return; }
+    const full = JSON.stringify({ collection: n.collection, op: n.op, id: n.id, object: n.object });
+    for (const l of [...set]) { if (l.spent()) continue; l.send(l.feed2 ? full : n.collection); }
+  });
+  /* each request gets the rules afresh, so nothing a space had in memory outlives it (another process may have
+     removed the space, and its random value with it) */
+  function hub(space, notices) {
+    return {
+      /* held until the request's writes are kept, so nobody hears of a change that was not */
+      tell(collection, op, id, object) { notices.push({ space, collection, op, id, object: object && bytes(object) <= MAX_FEED_OBJECT ? object : undefined }); },
       listen(request, feed2, until) {
         const raw = waiting.get(request.headers.get('X-Persistable-Socket'));
         if (!raw || request.headers.get('Upgrade') !== 'websocket') return no(426, 'open this address as a WebSocket');
-        if ([...lines].filter(l => !l.spent()).length >= MAX_LISTENERS) return no(429, 'this space has all the listeners it can take');
-        raw.accept(feed2, until, line => { lines.add(line); line.onclose = () => lines.delete(line); });
+        const set = lines.get(space) || new Set();
+        if ([...set].filter(l => !l.spent()).length >= MAX_LISTENERS) return no(429, 'this space has all the listeners it can take');
+        raw.accept(feed2, until, line => {
+          lines.set(space, set); set.add(line);
+          line.onclose = () => { set.delete(line); if (!set.size && lines.get(space) === set) lines.delete(space); };
+        });
         return new Response(null, { status: 204, headers: { 'X-Persistable-Upgraded': '1' } });
       },
-      closeAll() { for (const l of [...lines]) l.close(1000, 'cleared'); }
-    });
-    awake.set(name, s);
-    /* a space nobody is listening to is let go when too many are awake; it is read afresh when next asked */
-    if (awake.size > MAX_SPACES_AWAKE) for (const [n, o] of awake) { if (awake.size <= MAX_SPACES_AWAKE) break; if (!o.lines.size && !o.busy && o !== s) awake.delete(n); }
-    return s;
+      closeAll() { notices.push({ space, op: 'removed' }); }
+    };
   }
-  /* a space's requests run one after another; a request's writes are committed when its answer is ready */
   async function fetch(request) {
     const incoming = new Headers(request.headers); incoming.delete('X-Persistable-Socket');
     if (request.__socket) incoming.set('X-Persistable-Socket', request.__socket);
     const to = await route(new Request(request, { headers: incoming }), env);
     if (to.response) return to.response;
-    const s = space(to.name);
-    s.busy++;
-    const run = s.queue.then(async () => {
-      try { const r = await s.rules.handle(to.request); s.store.commit(); const told = s.told; s.told = []; for (const t of told) s.rules.hub.say(...t); return r; }
-      catch (e) {
-        /* nothing of a failed request is kept, and neither is what the space had in memory (its random value, made
-           for a write that is now not kept): it is read afresh by the next request */
-        s.store.drop(); s.told = []; s.rules.salt = null; s.rules.unkept = false;
-        console.error(e); return no(500, 'the store could not do that');
-      }
-      finally { s.busy--; }
-    });
-    s.queue = run.then(() => null, () => null);
-    return run;
+    try {
+      return await storage.run(to.name, async store => {
+        const notices = [];
+        return [await new SpaceRules(store, hub(to.name, notices)).handle(to.request), notices];
+      });
+    } catch (e) { console.error(e); return no(500, 'the store could not do that'); }
   }
   /* A listener that has said nothing for a while (a laptop shut, a network that dropped it without a word) is let
      go, or dead ones would fill the space's places. A page's client pings every 30 seconds. */
   const sweep = setInterval(() => {
     const before = Date.now() - quiet;
-    for (const s of awake.values()) for (const l of [...s.lines]) if (l.heard < before) l.close(1001, 'nothing heard');
+    for (const set of lines.values()) for (const l of [...set]) if (l.heard < before) l.close(1001, 'nothing heard');
   }, Math.max(50, Math.floor(quiet / 3)));
   if (sweep.unref) sweep.unref();
   /* Node's request, as the web's: what core.js reads */
@@ -216,6 +245,22 @@ export async function createStore({ env = process.env, db = env.PERSISTABLE_DB, 
     res.writeHead(r.status, Object.fromEntries(r.headers));
     res.end(Buffer.from(await r.arrayBuffer()));
   }
+  /* How much each client may write in a minute (bodies of writes, in bytes; a write with no body counts as 1 KB), so
+     one script cannot fill the disk. Told apart by address, since a person is only a secret anyone can make up more
+     of. Kept in this process: with several processes on one Postgres, each gives its own minute. */
+  const most = (env.PERSISTABLE_WRITES === undefined ? 10 : Number(env.PERSISTABLE_WRITES)) * 1024 * 1024;
+  const spent = new Map();   // client -> { minute, bytes }
+  const trust = env.TRUST_PROXY === '1' || env.TRUST_PROXY === 'true';
+  function allowed(req, size) {
+    if (!(most > 0)) return true;
+    const forwarded = trust && String(req.headers['x-forwarded-for'] || '').split(',').pop().trim();
+    const who = forwarded || req.socket.remoteAddress || '?', minute = Math.floor(Date.now() / 60000);
+    let s = spent.get(who);
+    if (!s || s.minute !== minute) { s = { minute, bytes: 0 }; spent.set(who, s); }
+    if (spent.size > 100000) for (const [k, v] of spent) if (v.minute !== minute) spent.delete(k);
+    s.bytes += Math.max(size, 1024);
+    return s.bytes <= most;
+  }
   const server = http.createServer((req, res) => {
     /* a body too big is answered, as the Worker answers it (413), not dropped: no answer would look like the store is down */
     /* (the rest of it is read and thrown away first, up to 16 MB, since a client still sending would not hear an answer) */
@@ -224,6 +269,10 @@ export async function createStore({ env = process.env, db = env.PERSISTABLE_DB, 
     req.on('data', c => { size += c.length; if (size > MOST) over = true; if (size > 16 * MOST) { tooBig(); req.destroy(); return; } if (!over) chunks.push(c); });
     req.on('end', async () => {
       if (over) { tooBig(); return; }
+      if (req.method !== 'GET' && req.method !== 'OPTIONS' && !allowed(req, size)) {
+        res.writeHead(429, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Retry-After': '60' });
+        res.end('{"message":"that is a lot of writing for one minute; wait a little"}'); return;
+      }
       try { await send(res, await fetch(asRequest(req, Buffer.concat(chunks)))); }
       catch (e) { console.error(e); if (!res.headersSent) { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end('{"message":"the store could not do that"}'); } }
     });
@@ -245,11 +294,11 @@ export async function createStore({ env = process.env, db = env.PERSISTABLE_DB, 
     finally { waiting.delete(id); }
   });
   return {
-    fetch, server, driver,
+    fetch, server, storage,
     /* what a space keeps, for tests: key -> value, in key order */
-    dump: name => Object.fromEntries(driver.scan(name, '').map(([k, v]) => [k, JSON.parse(v)])),
+    dump: name => storage.dump(name),
     listen: (port, host) => new Promise(ok => server.listen(port, host, () => ok(server.address()))),
-    close: () => new Promise(ok => { clearInterval(sweep); for (const s of awake.values()) for (const l of s.lines) l.close(1001, 'going away'); server.close(() => { if (driver.close) driver.close(); ok(); }); })
+    close: () => new Promise(ok => { clearInterval(sweep); for (const set of lines.values()) for (const l of [...set]) l.close(1001, 'going away'); server.close(async () => { await storage.close(); ok(); }); })
   };
 }
 
