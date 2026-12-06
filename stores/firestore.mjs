@@ -1,4 +1,4 @@
-/*! Persistable.js 0.9.0 firestore · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
+/*! Persistable.js 0.10.0 firestore · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
 /* server.mjs keeping its data in Firestore, for an organisation that already keeps its data there.
      PERSISTABLE_DB=firestore://my-project node server.mjs            the project's (default) database
      PERSISTABLE_DB=firestore://my-project/notes node server.mjs      a named database

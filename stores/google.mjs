@@ -1,4 +1,4 @@
-/*! Persistable.js 0.9.0 google · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
+/*! Persistable.js 0.10.0 google · MIT · (c) 2026 Phil McClelland · https://github.com/PhilMcClelland/persistablejs */
 /* Signing in to Google's APIs for stores/firestore.mjs and stores/sheets.mjs, with no package, as Google's own client
    libraries do (Application Default Credentials), looking in this order:
      1. GOOGLE_APPLICATION_CREDENTIALS, naming a credentials file (JSON)
@@ -21,7 +21,7 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 
-/* A request to Google, answered as { status, json }. node:http, not fetch: fetch reads Date.now() as it finishes a
+/* A request to Google, answered as { status, json, headers }. node:http, not fetch: fetch reads Date.now() as it finishes a
    body, and the rules' clock is Date.now() (tests set it, and a store's own requests must not move it). */
 export function request(method, url, { headers = {}, body } = {}) {
   return new Promise((done, fail) => {
@@ -29,7 +29,7 @@ export function request(method, url, { headers = {}, body } = {}) {
     const h = Object.assign({}, headers); if (text !== undefined) h['Content-Length'] = Buffer.byteLength(text);
     const r = (u.protocol === 'https:' ? https : http).request(u, { method, headers: h }, res => {
       const parts = []; res.on('data', d => parts.push(d));
-      res.on('end', () => { const t = Buffer.concat(parts).toString('utf8'); let json = null; try { json = t ? JSON.parse(t) : null; } catch (_) { json = null; } done({ status: res.statusCode, json }); });
+      res.on('end', () => { const t = Buffer.concat(parts).toString('utf8'); let json = null; try { json = t ? JSON.parse(t) : null; } catch (_) { json = null; } done({ status: res.statusCode, json, headers: res.headers }); });
       res.on('error', fail);
     });
     r.on('error', fail); r.setTimeout(60000, () => r.destroy(new Error('no answer from ' + u.host + ' in 60 seconds')));

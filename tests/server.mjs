@@ -17,12 +17,19 @@ const PG = process.env.PERSISTABLE_PG, run = Date.now().toString(36);
    sheet's would (stores/firestore.mjs, stores/sheets.mjs), so the server is checked against answers that come later */
 const tick = () => new Promise(r => setImmediate(r));
 const later = (base = memoryDriver()) => ({ read: async (s, k) => { await tick(); return base.read(s, k); }, scan: async (s, p) => { await tick(); return base.scan(s, p); }, commit: async (s, w, c) => { await tick(); return base.commit(s, w, c); }, spaces: base.spaces });
-const { fakeSheets } = await import('./fake-sheets.mjs'), { connect: sheetsConnect } = await import(path.join(root, 'stores', 'sheets.mjs'));
-const sheetsOn = async (fake, more = {}) => sheetsConnect('sheets://' + fake.id, Object.assign({ endpoint: fake.endpoint, token: async () => 'test' }, more));
-const LATER = Symbol('later'), SHEET = Symbol('sheet');
-const opts = async db => (db === LATER ? { driver: later() } : db === SHEET ? { driver: await sheetsOn(await fakeSheets()) } : { db });
+const { fakeSheets, fakeBridge } = await import('./fake-sheets.mjs'), { connect: sheetsConnect } = await import(path.join(root, 'stores', 'sheets.mjs'));
+const apiOn = async (fake, more = {}) => sheetsConnect('sheets://' + fake.id, Object.assign({ endpoint: fake.endpoint, token: async () => 'test' }, more));
+/* the same sheet through stores/sheets-bridge.gs: one bridge per stand-in, set up once, closed with it */
+const bridges = new WeakMap();
+async function bridgeOf(fake) {
+  if (!bridges.has(fake)) { const b = await fakeBridge(fake), close = fake.close; b.secret = b.setup(); fake.close = async () => { await b.close(); await close(); }; bridges.set(fake, b); }
+  return bridges.get(fake);
+}
+const bridgeOn = async (fake, more = {}) => { const b = await bridgeOf(fake); return sheetsConnect('sheets-script://' + b.deployment, Object.assign({}, more, { scriptEndpoint: b.endpoint, env: Object.assign({ PERSISTABLE_SHEETS_SECRET: b.secret }, more.env) })); };
+const LATER = Symbol('later'), SHEET = Symbol('sheet'), BRIDGE = Symbol('bridge');
+const opts = async db => (db === LATER ? { driver: later() } : db === SHEET ? { driver: await apiOn(await fakeSheets()) } : db === BRIDGE ? { driver: await bridgeOn(await fakeSheets()) } : { db });
 const FS = process.env.FIRESTORE_EMULATOR_HOST ? 'firestore://demo-persistable' : null;   // the Firestore emulator
-const where = name => [['in memory', undefined], ['on a SQLite file', path.join(dir, name)], ['in a store that answers later', LATER], ['in a sheet (a stand-in)', SHEET]].concat(PG ? [['in Postgres', PG]] : [], FS ? [['in Firestore', FS]] : []);
+const where = name => [['in memory', undefined], ['on a SQLite file', path.join(dir, name)], ['in a store that answers later', LATER], ['in a sheet (a stand-in)', SHEET], ['in a sheet through its Apps Script (stand-ins)', BRIDGE]].concat(PG ? [['in Postgres', PG]] : [], FS ? [['in Firestore', FS]] : []);
 let failed = 0;
 for (const [what, db] of where('store.db')) {
   const store = await createStore(Object.assign({ env }, await opts(db))), at = await store.listen(0, '127.0.0.1');
@@ -177,7 +184,7 @@ if (PG) {
   });
   await other.end();
 }
-{
+for (const [via, sheetsOn] of [['', apiOn], [' through the Apps Script', bridgeOn]]) {
   const post = (store, space, body, who = 'k') => store.fetch(new Request('http://store/v1/s/' + space + '/things', { method: 'POST', headers: { Authorization: 'Bearer ' + who.repeat(20), 'Content-Type': 'application/json' }, body: JSON.stringify(body) }));
   const patch = (store, space, oid, body) => store.fetch(new Request('http://store/v1/s/' + space + '/things/' + oid, { method: 'PATCH', headers: { Authorization: 'Bearer ' + 'k'.repeat(20), 'Content-Type': 'application/json' }, body: JSON.stringify(body) }));
   const same = async (store, fake, space) => {   // what the sheet's cells hold, read straight from them, and what the store holds
@@ -186,7 +193,7 @@ if (PG) {
     const sorted = o => JSON.stringify(Object.keys(o).sort().map(k => [k, o[k]]));
     return { held: await store.dump(space), fromSheet, agree: sorted(await store.dump(space)) === sorted(fromSheet) };
   };
-  await check('Sheets: an id like 0012, and values like =1+1 and 1e5, stay text', async () => {
+  await check('Sheets' + via + ': an id like 0012, and values like =1+1 and 1e5, stay text', async () => {
     const fake = await fakeSheets(), store = await createStore({ env, driver: await sheetsOn(fake) }), space = 'text-' + run;
     for (const id of ['0012', '1e5', 'TRUE']) if ((await post(store, space, { id, data: { f: '=1+1', n: '1e5', z: '0012', t: 'TRUE' } })).status !== 201) throw new Error('create ' + id);
     await store.close();
@@ -197,7 +204,7 @@ if (PG) {
     }
     await again.close(); await fake.close();
   });
-  await check('Sheets: a value longer than a cell is split, never inside an emoji, and read back whole', async () => {
+  await check('Sheets' + via + ': a value longer than a cell is split, never inside an emoji, and read back whole', async () => {
     const fake = await fakeSheets(), store = await createStore({ env, driver: await sheetsOn(fake) }), space = 'long-' + run, made = [];
     for (let k = 0; k < 6; k++) { const t = 'a'.repeat(49700 + k) + '\u{1F600}'.repeat(400) + 'b'.repeat(200); /* the first cell ends among the emoji, at odd and even places */ const r = await post(store, space, { id: 'long' + k, data: { t } }); if (r.status !== 201) throw new Error('create ' + r.status + ' ' + await r.text()); made.push(t); }
     await store.close();
@@ -206,7 +213,7 @@ if (PG) {
     const grid = fake.grid('persistable'); if (!grid.some(r => typeof r[3] === 'string' && r[3].length)) throw new Error('nothing was split into a second cell');
     await again.close(); await fake.close();
   });
-  await check('Sheets: someone sorting the tab is caught, and the store reads the sheet again before writing', async () => {
+  await check('Sheets' + via + ': someone sorting the tab is caught, and the store reads the sheet again before writing', async () => {
     const fake = await fakeSheets(), store = await createStore({ env, driver: await sheetsOn(fake) }), space = 'sorted-' + run;
     const a = await (await post(store, space, { id: 'aaa', data: { n: 1 } })).json(), b = await (await post(store, space, { id: 'bbb', data: { n: 2 } })).json();
     const grid = fake.grid('persistable'), ia = grid.findIndex(r => r && r[1] === 'o:things:aaa'), ib = grid.findIndex(r => r && r[1] === 'o:things:bbb');
@@ -217,7 +224,7 @@ if (PG) {
     if (fromSheet['o:things:aaa'].data.n !== 10 || fromSheet['o:things:bbb'].data.n !== 2) throw new Error('a row was written over: ' + JSON.stringify([fromSheet['o:things:aaa'].data, fromSheet['o:things:bbb'].data]));
     void a; void b; await store.close(); await fake.close();
   });
-  await check('Sheets: a write Google refuses keeps nothing; one it kept but answered badly is read again', async () => {
+  await check('Sheets' + via + ': a write Google refuses keeps nothing; one it kept but answered badly is read again', async () => {
     const fake = await fakeSheets(), store = await createStore({ env, driver: await sheetsOn(fake) }), space = 'fail-' + run, was = console.error; console.error = () => {};
     try {
       fake.fail = 'before'; const r1 = await post(store, space, { id: 'one', data: {} });
@@ -231,7 +238,7 @@ if (PG) {
     } finally { console.error = was; }
     await store.close(); await fake.close();
   });
-  await check('Sheets: past Google\'s quota (429) the store waits and tries again; removing a space of 1000 objects is one read and one write', async () => {
+  await check('Sheets' + via + ': past Google\'s quota (429) the store waits and tries again; removing a space of 1000 objects is one read and one write', async () => {
     const fake = await fakeSheets(), store = await createStore({ env, driver: await sheetsOn(fake) }), space = 'many-' + run;
     fake.busy = 2; const r = await post(store, space, { id: 'first', data: {} });
     if (r.status !== 201) throw new Error('after two 429s the write answered ' + r.status);
@@ -243,12 +250,47 @@ if (PG) {
     if (Object.keys(await store.dump(space)).length) throw new Error('the space still holds keys');
     await store.close(); await fake.close();
   });
-  await check('Sheets: a second process on the same sheet waits, then is refused, saying why; the first letting go frees it', async () => {
+  await check('Sheets' + via + ': a second process on the same sheet waits, then is refused, saying why; the first letting go frees it', async () => {
     const fake = await fakeSheets(), first = await createStore({ env, driver: await sheetsOn(fake) });
     let why = null; try { await sheetsOn(fake, { env: { PERSISTABLE_LEASE_WAIT: '1' } }); } catch (e) { why = e; }
     if (!why || !/in use by another process/.test(why.message)) throw new Error('not refused: ' + (why && why.message));
     await first.close();
     const second = await sheetsOn(fake, { env: { PERSISTABLE_LEASE_WAIT: '1' } }); await second.close(); await fake.close();
+  });
+}
+{
+  await check('Sheets through the Apps Script: a wrong secret, no secret, an older script, and one not deployed for anyone each say what to fix', async () => {
+    const fake = await fakeSheets(), b = await bridgeOf(fake);
+    let why = null; try { await bridgeOn(fake, { env: { PERSISTABLE_SHEETS_SECRET: 'x'.repeat(64) } }); } catch (e) { why = e; }
+    if (!why || !/401/.test(why.message) || !/setup\(\)/.test(why.message) || why.message.includes(b.secret)) throw new Error('wrong secret: ' + (why && why.message));
+    why = null; try { await sheetsConnect('sheets-script://' + b.deployment, { scriptEndpoint: b.endpoint, env: { PERSISTABLE_SHEETS_SECRET: '' } }); } catch (e) { why = e; }
+    if (!why || !/needs PERSISTABLE_SHEETS_SECRET/.test(why.message)) throw new Error('no secret: ' + (why && why.message));
+    why = null; try { await createStore({ env: {}, db: 'sheets-script://' + b.deployment }); } catch (e) { why = e; }
+    if (!why || !/needs PERSISTABLE_SHEETS_SECRET/.test(why.message)) throw new Error('PERSISTABLE_DB=sheets-script:// is not the sheet: ' + (why && why.message));
+    const d = await bridgeOn(fake); b.older = true; why = null;   // a script deployed before this server's calls
+    try { await d.commit('older-' + run, [['o:things:x', '{}']], false); } catch (e) { why = e; }
+    b.older = false; await d.close();
+    if (!why || !/older than this server/.test(why.message) || !/New version/.test(why.message)) throw new Error('an older script: ' + (why && why.message));
+    b.html = 1; why = null; try { await bridgeOn(fake); } catch (e) { why = e; }
+    if (!why || !/deployed as a web app/.test(why.message)) throw new Error('an error page: ' + (why && why.message));
+    await fake.close();
+  });
+  await check('Sheets through the Apps Script: a Workspace address works, and while Google is down (503) the store waits and tries again', async () => {
+    const fake = await fakeSheets(), b = await bridgeOf(fake);
+    const d = await sheetsConnect('sheets-script://example.com/' + b.deployment, { scriptEndpoint: b.endpoint, env: { PERSISTABLE_SHEETS_SECRET: b.secret } });
+    b.down = 2; await d.commit('down-' + run, [['o:things:x', '{"data":{}}']], false);
+    if (b.down !== 0 || (await d.read('down-' + run, 'o:things:x')) !== '{"data":{}}') throw new Error('not kept after Google came back');
+    await d.close(); await fake.close();
+  });
+  await check('Sheets through the Apps Script: a sheet written through one way reads back the same through the other', async () => {
+    const fake = await fakeSheets(), post = (store, space, body) => store.fetch(new Request('http://store/v1/s/' + space + '/things', { method: 'POST', headers: { Authorization: 'Bearer ' + 'k'.repeat(20), 'Content-Type': 'application/json' }, body: JSON.stringify(body) }));
+    const space = 'both-' + run, one = await createStore({ env, driver: await apiOn(fake) });
+    if ((await post(one, space, { id: 'a', data: { via: 'api' } })).status !== 201) throw new Error('create through the API');
+    const before = await one.dump(space); await one.close();
+    const two = await createStore({ env, driver: await bridgeOn(fake) });
+    if (JSON.stringify(await two.dump(space)) !== JSON.stringify(before)) throw new Error('the script reads it differently');
+    if ((await post(two, space, { id: 'b', data: { via: 'script' } })).status !== 201) throw new Error('create through the script');
+    await two.close(); await fake.close();
   });
 }
 if (FS) {

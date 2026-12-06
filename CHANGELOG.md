@@ -2,6 +2,13 @@
 
 Every file says its version in its first line, and a page can ask the client with `Persistable.version`. A deployed store runs whatever `worker.js` it was deployed with. After pulling a change to `worker.js`, deploy again; copy `persistable.js` again when it changes.
 
+## 0.10.0
+
+`server.mjs` can keep its data in a Google Sheet with no Google Cloud project to set up. Pages, data and other stores are unchanged: nothing to redeploy unless you want it.
+
+- A Google Sheet through an Apps Script: paste `stores/sheets-bridge.gs` into the sheet (Extensions > Apps Script), run `setup` once, deploy it as a web app, and run the server with `PERSISTABLE_DB=sheets-script://<deployment id>` and the secret `setup` writes to the log. No service account, no key and no Cloud console. Google asks to let the script see and change your spreadsheets (the Sheets API asks for all of them); its code opens only the sheet it lives in. Share that sheet as Viewer or Commenter: an Editor can read the secret and change the script. On a Google Workspace account, `sheets-script://<domain>/<deployment id>`. The sheet is laid out exactly as with `sheets://`, so it can move between the two. About 1 second a change (the API is about 0.4), lists from memory at once. A Google Workspace organisation may not allow web apps open to anyone outside it: there, use `sheets://`. See [docs/server.md](docs/server.md).
+- Checks: every Sheets check in `tests/server.mjs` runs twice, through the API and through `sheets-bridge.gs` itself (run in a stand-in for Apps Script, `tests/fake-sheets.mjs`), with checks of its own for a wrong or missing secret and a script not deployed for anyone; `tests/golden.mjs --server --sheets --script` checks it keeps exactly what the Worker keeps, in CI. It also passed `verify.mjs` against a real sheet.
+
 ## 0.9.0
 
 `server.mjs` keeps its data in two more places, for organisations on Google, and hands over cleanly on a rolling deploy. Pages, data and other stores are unchanged: nothing to redeploy unless you want the new storage.

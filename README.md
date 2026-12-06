@@ -15,8 +15,8 @@ Your prototype talks to one small client. Where the data is kept is one option, 
 Start with no backend at all. This keeps the data in the browser tab:
 
 ```html
-<script src="https://cdn.jsdelivr.net/gh/PhilMcClelland/persistablejs@v0.9.0/persistable.js"></script>
-<script src="https://cdn.jsdelivr.net/gh/PhilMcClelland/persistablejs@v0.9.0/stores/session.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/PhilMcClelland/persistablejs@v0.10.0/persistable.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/PhilMcClelland/persistablejs@v0.10.0/stores/session.js"></script>
 <script type="module">
   const db = Persistable({ store: 'session' });
   const votes = db.collection('votes');
@@ -46,7 +46,7 @@ Working with an agent? Tell it "Add github.com/PhilMcClelland/persistablejs to t
 | --- | --- | --- |
 | Cloudflare Worker (the default) | Most of the time. Changes are pushed live, and a key in the link keeps data among the people you send it to. | [SETUP.md](SETUP.md) |
 | Supabase | You already have a project, or want the data in Postgres. | [stores/SUPABASE.md](stores/SUPABASE.md) |
-| A machine of your own | You would rather not use Cloudflare or Supabase: a NAS, a VPS, Cloud Run, Fly.io, or your laptop. Same as the Worker, kept in a SQLite file, in the Postgres you already run (Cloud SQL, RDS, Neon), in Firestore, or in a Google Sheet your people can read. | [docs/server.md](docs/server.md) |
+| A machine of your own | You would rather not use Cloudflare or Supabase: a NAS, a VPS, Cloud Run, Fly.io, or your laptop. Same as the Worker, kept in a SQLite file, in the Postgres you already run (Cloud SQL, RDS, Neon), in Firestore, or in a Google Sheet your people can read (with a service account, or through an Apps Script with no Google Cloud project to set up). | [docs/server.md](docs/server.md) |
 | Browser session | You are starting out, or the demo should send nothing anywhere. | None |
 | Your own | Your data belongs somewhere else. | [docs/stores.md](docs/stores.md) |
 

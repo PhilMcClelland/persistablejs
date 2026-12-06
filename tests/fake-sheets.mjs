@@ -7,8 +7,18 @@
 //   fake.fail = 'after'    the next batchUpdate is applied, then answers 500 (a write that timed out but was kept)
 //   fake.busy = n          the next n calls answer 429 (past Google's quota)
 //   fake.grid(title)       a tab's cells, to look at or to change as a person might (sorting it, say)
+// And fakeBridge(fake): stores/sheets-bridge.gs itself, run in a sandbox with Apps Script's services standing in, as
+// a web app (a POST answered with a redirect to the reply, as Google answers):
+//   const bridge = await fakeBridge(fake); const secret = bridge.setup();
+//   connect('sheets-script://' + bridge.deployment, { scriptEndpoint: bridge.endpoint, env: { PERSISTABLE_SHEETS_SECRET: secret } })
+//   bridge.html = n        the next n posts answer with Google's error page, as a web app not deployed for anyone does
+//   bridge.older = true    it answers as a script deployed before the store's 'write' call (not redeployed)
+//   bridge.down = n        the next n posts answer 503, as Google does while it is down
+//   a Google Workspace account's address, /a/macros/example.com/s/<id>/exec, is answered too
 import http from 'node:http';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import vm from 'node:vm';
 
 export async function fakeSheets() {
   const id = 'fake' + crypto.randomBytes(12).toString('hex');
@@ -89,8 +99,81 @@ export async function fakeSheets() {
       } catch (e) { send(400, { error: { code: 400, message: e.message } }); }
     });
   });
+  /* the same, as the Advanced Sheets service in Apps Script gives it: answers returned, failures thrown */
+  const copy = x => JSON.parse(JSON.stringify(x));
+  const failing = (call, why) => { throw new Error('API call to sheets.spreadsheets.' + call + ' failed with error: ' + why); };
+  fake.api = {
+    get() {
+      if (fake.busy > 0) { fake.busy--; failing('get', "Quota exceeded for quota metric 'Read requests'"); }
+      return copy({ spreadsheetId: id, sheets: sheets.map(x => ({ properties: { sheetId: x.sheetId, title: x.title, gridProperties: { rowCount: x.rows, columnCount: x.cols } } })) });
+    },
+    batchGet(ranges) {
+      if (fake.busy > 0) { fake.busy--; failing('values.batchGet', "Quota exceeded for quota metric 'Read requests'"); }
+      return copy({ spreadsheetId: id, valueRanges: ranges.map(r => ({ range: r, majorDimension: 'ROWS', values: read(r) })) });
+    },
+    batchUpdate(requests) {
+      if (fake.busy > 0) { fake.busy--; failing('batchUpdate', "Quota exceeded for quota metric 'Write requests'"); }
+      fake.batches++;
+      if (fake.fail === 'before') { fake.fail = null; failing('batchUpdate', 'Internal error encountered.'); }
+      let work;
+      try { work = apply(requests); } catch (e) { failing('batchUpdate', 'Invalid requests: ' + e.message); }
+      sheets = work;
+      if (fake.fail === 'after') { fake.fail = null; failing('batchUpdate', 'The service is currently unavailable.'); }
+      return { spreadsheetId: id, replies: [] };
+    }
+  };
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   fake.endpoint = 'http://127.0.0.1:' + server.address().port;
   fake.close = () => new Promise(r => server.close(r));
   return fake;
+}
+
+export async function fakeBridge(fake) {
+  const props = new Map(), logs = [], replies = new Map();
+  const mine = got => { if (got !== fake.id) throw new Error('Requested entity was not found.'); };
+  const sandbox = {
+    PropertiesService: { getScriptProperties: () => ({ getProperty: k => (props.has(k) ? props.get(k) : null), setProperty: (k, v) => { props.set(k, String(v)); } }) },
+    Utilities: { getUuid: () => crypto.randomUUID() },
+    SpreadsheetApp: { getActiveSpreadsheet: () => ({ getId: () => fake.id }) },
+    Logger: { log: line => { logs.push(String(line)); } },
+    ContentService: { MimeType: { JSON: 'application/json' }, createTextOutput: text => ({ text, mime: 'text/plain', setMimeType(m) { this.mime = m; return this; } }) },
+    Sheets: { Spreadsheets: {
+      get: (got, o) => { mine(got); return fake.api.get(o); },
+      batchUpdate: (body, got) => { mine(got); return fake.api.batchUpdate(body.requests); },
+      Values: { batchGet: (got, o) => { mine(got); if (o.valueRenderOption !== 'UNFORMATTED_VALUE') throw new Error('the store reads unformatted values'); return fake.api.batchGet(o.ranges); } }
+    } }
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(new URL('../stores/sheets-bridge.gs', import.meta.url), 'utf8'), sandbox, { filename: 'sheets-bridge.gs' });
+  const deployment = 'AKfycb' + crypto.randomBytes(24).toString('hex');
+  const bridge = { deployment, html: 0, down: 0, posts: 0, setup() { sandbox.setup(); const line = logs.filter(l => l.startsWith('PERSISTABLE_SHEETS_SECRET=')).pop(); return line.split('=')[1]; } };
+  const page = '<!DOCTYPE html><html><body>Sorry, unable to open the file at this time.</body></html>';
+  const server = http.createServer((req, res) => {
+    let body = ''; req.on('data', d => { body += d; });
+    req.on('end', () => {
+      const u = new URL(req.url, 'http://x');
+      if (req.method === 'POST' && (u.pathname === '/macros/s/' + deployment + '/exec' || u.pathname === '/a/macros/example.com/s/' + deployment + '/exec')) {
+        bridge.posts++;
+        if (bridge.down > 0) { bridge.down--; res.writeHead(503, { 'Content-Type': 'text/html' }); return res.end(page); }
+        if (bridge.html > 0) { bridge.html--; res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end(page); }
+        if (bridge.older && /"op":"write"/.test(body)) { const key = crypto.randomBytes(16).toString('hex'); replies.set(key, { mime: 'application/json', text: JSON.stringify({ ok: false, status: 400, message: 'not a call this script answers: write' }) }); res.writeHead(302, { Location: '/macros/echo?user_content_key=' + key }); return res.end(); }
+        let out;
+        try { out = sandbox.doPost({ postData: { contents: body, type: req.headers['content-type'] || '', length: body.length } }); }
+        catch (e) { res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end(page); }   // a script that throws: Google's page
+        const key = crypto.randomBytes(16).toString('hex');
+        replies.set(key, out);
+        res.writeHead(302, { Location: '/macros/echo?user_content_key=' + key }); return res.end();
+      }
+      if (req.method === 'GET' && u.pathname === '/macros/echo') {
+        const out = replies.get(u.searchParams.get('user_content_key')); replies.delete(u.searchParams.get('user_content_key'));
+        if (!out) { res.writeHead(404, { 'Content-Type': 'text/html' }); return res.end(page); }
+        res.writeHead(200, { 'Content-Type': out.mime }); return res.end(out.text);
+      }
+      res.writeHead(404, { 'Content-Type': 'text/html' }); res.end(page);
+    });
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  bridge.endpoint = 'http://127.0.0.1:' + server.address().port;
+  bridge.close = () => new Promise(r => server.close(r));
+  return bridge;
 }
