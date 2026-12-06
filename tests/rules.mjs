@@ -138,11 +138,11 @@ await step('a listener not heard from for 75 seconds is let go, when there is ne
     later(50000); pinging.send('ping'); await settle();
     later(80000);   // silent: 80 s since it opened; pinging: 30 s since its ping
     want(await call('ada', 'POST', to(quietFeed, 'notes'), { id: 'q1', data: {} }), 201, 'create'); await settle();
-    if (!silent.closed || silent.closed.code !== 1001) throw new Error('the silent listener: ' + JSON.stringify(silent.closed) + ', heard ' + JSON.stringify(silent.heard));
+    if (!silent.closed || silent.closed.code !== 4002) throw new Error('the silent listener: ' + JSON.stringify(silent.closed) + ', heard ' + JSON.stringify(silent.heard));
     if (pinging.closed || pinging.heard.filter(h => h !== 'pong').length !== 1) throw new Error('the pinging listener: ' + JSON.stringify(pinging.closed) + ' ' + JSON.stringify(pinging.heard));
     later(200000);   // now the pinging one has gone quiet too, and a new listener asking for a place lets it go
     const fresh = await listen(quietWs); if (fresh.closed) throw new Error('refused: ' + fresh.refused);
-    if (!pinging.closed || pinging.closed.code !== 1001) throw new Error('a quiet listener kept its place: ' + JSON.stringify(pinging.closed));
+    if (!pinging.closed || pinging.closed.code !== 4002) throw new Error('a quiet listener kept its place: ' + JSON.stringify(pinging.closed));
     fresh.close();
   } finally { Date.now = real; }
 });

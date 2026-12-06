@@ -151,7 +151,7 @@ export class Space {
     try { pinged = this.ctx.getWebSocketAutoResponseTimestamp ? this.ctx.getWebSocketAutoResponseTimestamp(ws) : null; } catch (_) { pinged = null; }
     const heard = Math.max(kept && typeof kept.at === 'number' ? kept.at : 0, pinged ? +pinged : 0);
     if (!heard || heard > now - QUIET) return false;   // a listener from before `at` was kept, never pinged: no way to tell
-    try { ws.close(1001, 'nothing heard'); } catch (_) { /* already gone */ }
+    try { ws.close(4002, 'nothing heard'); } catch (_) { /* already gone */ }
     return true;
   }
   /* listeners only listen, so one that speaks is let go; its keep-alive "ping" is answered above and never gets here */
