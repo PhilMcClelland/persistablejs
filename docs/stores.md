@@ -37,8 +37,8 @@ The session store is left out of the table: it keeps one tab's objects in `sessi
 | Tokens from your own site | Signed with a private key (ES256) or a shared secret (HS256) | A shared secret only (HS256): its SQL cannot check a signature | As the Worker |
 | The owner's way in | `ADMIN_SECRET`, or an owner's token | An owner's token, or the SQL editor | As the Worker |
 | Closing it to other websites | `ALLOW_ORIGINS` | Not available | `ALLOW_ORIGINS` |
-| How many spaces | No limit | 200000 objects and 200 MB in all | The disk's, or the database's; a sheet, about one change a second (Google's 60 writes a minute) |
-| Writes in a minute | No limit | 10 MB a person; past 100 MB in all, only light writers go on | 10 MB a client address (`PERSISTABLE_WRITES`) |
+| How many spaces | No limit | 200000 objects and 200 MB in all | The disk's, or the database's |
+| Writes in a minute | No limit | 10 MB a person; past 100 MB in all, only light writers go on | 10 MB a client address (`PERSISTABLE_WRITES`); in a sheet, also under one change a second in all (Google's 60 writes a minute) |
 | Text it will not keep | None | A NUL character, or half of an emoji (a lone surrogate) | None |
 
 Where a store cannot push (Supabase with Realtime off or out of connections), the client asks every few seconds instead: each change to a collection then costs one full read of it while someone subscribes, and arrives a few seconds late. That is the whole difference a page can notice.

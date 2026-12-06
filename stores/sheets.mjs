@@ -27,7 +27,7 @@ import crypto from 'node:crypto';
 import { googleToken, request, clock } from './google.mjs';
 
 const DATA = 'persistable', RECORDS = '_persistable', CELL = 50000, CHUNKS = 3, LEASE_KEY = 'persistable lease';
-const LEASE_FOR = 60000, RENEW_EVERY = 20000;
+const LEASE_FOR = 180000, RENEW_EVERY = 60000;   // a write a minute of Google's 60: SIGTERM lets go at once, so the length only matters after a crash
 const HEAD = { [DATA]: ['space', 'key', 'value', 'value 2', 'value 3', 'collection', 'id', 'author', 'created', 'changed', 'data', 'open'], [RECORDS]: ['space', 'key', 'value', 'value 2', 'value 3'] };
 const FIRST = { [DATA]: 1, [RECORDS]: 2 };   // the first row a key may be in (0-based): the header, and the lease below it
 const tabOf = key => (key.startsWith('o:') ? DATA : RECORDS);
@@ -53,7 +53,12 @@ export async function connect(url, { env: given = process.env, endpoint = 'https
   const id = m[1], base = endpoint + '/v4/spreadsheets/' + id;
   const auth = token || googleToken(['https://www.googleapis.com/auth/spreadsheets'], env);
   async function call(method, path, body) {
-    const r = await request(method, base + path, { headers: { Authorization: 'Bearer ' + await auth(), 'Content-Type': 'application/json' }, body });
+    let r;
+    for (let wait = 1000; ; wait *= 2) {   // past Google's quota (429), wait and try again, for about a minute and a half
+      r = await request(method, base + path, { headers: { Authorization: 'Bearer ' + await auth(), 'Content-Type': 'application/json' }, body });
+      if (r.status !== 429 || wait > 32000) break;
+      await new Promise(ok => setTimeout(ok, wait + Math.floor(Math.random() * 500)));
+    }
     if (r.status < 200 || r.status > 299) {
       const why = (r.json && r.json.error && r.json.error.message) || '';
       throw new Error('persistable: Google Sheets said ' + r.status + (r.status === 403 || r.status === 404 ? ' (is the sheet shared with the service account, as an Editor?)' : '') + ': ' + why);
@@ -159,9 +164,10 @@ export async function connect(url, { env: given = process.env, endpoint = 'https
     if (!plan.length) return;
     /* the rows to change still hold what they held when read (nobody sorted the tab), and the free ones are free */
     const looked = plan.filter(p => p.row < tabs[p.tab].rows);
-    if (looked.length) {
-      const got = await values(looked.map(p => range(p.tab, 'B' + (p.row + 1))));
-      const moved = looked.some((p, i) => { const k = got[i][0] && got[i][0][0] !== undefined ? String(got[i][0][0]) : ''; return p.check ? k !== p.key : k !== ''; });
+    if (looked.length) {   // one read of both key columns, however many rows change
+      const [dk, rk] = await values([range(DATA, 'B1:B'), range(RECORDS, 'B1:B')]), col = { [DATA]: dk, [RECORDS]: rk };
+      const keyAt = (tab, row) => { const c = col[tab][row]; return c && c[0] !== undefined ? String(c[0]) : ''; };
+      const moved = looked.some(p => { const k = keyAt(p.tab, p.row); return p.check ? k !== p.key : k !== ''; });
       if (moved) {
         if (again) throw new Error('persistable: the sheet keeps changing under the store (is someone sorting or editing the persistable tab?)');
         await load(); return commit(space, writes, cleared, true);

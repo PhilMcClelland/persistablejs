@@ -231,6 +231,18 @@ if (PG) {
     } finally { console.error = was; }
     await store.close(); await fake.close();
   });
+  await check('Sheets: past Google\'s quota (429) the store waits and tries again; removing a space of 1000 objects is one read and one write', async () => {
+    const fake = await fakeSheets(), store = await createStore({ env, driver: await sheetsOn(fake) }), space = 'many-' + run;
+    fake.busy = 2; const r = await post(store, space, { id: 'first', data: {} });
+    if (r.status !== 201) throw new Error('after two 429s the write answered ' + r.status);
+    for (let i = 0; i < 1000; i++) if ((await post(store, space, { data: { i } })).status !== 201) throw new Error('create ' + i);
+    const before = fake.batches;
+    const del = await store.fetch(new Request('http://store/v1/s/' + space + '?all=1', { method: 'DELETE', headers: { Authorization: 'Bearer ' + env.ADMIN_SECRET } }));
+    if (del.status !== 204) throw new Error('remove: ' + del.status + ' ' + await del.text());
+    if (fake.batches - before !== 1) throw new Error((fake.batches - before) + ' writes to remove the space');
+    if (Object.keys(await store.dump(space)).length) throw new Error('the space still holds keys');
+    await store.close(); await fake.close();
+  });
   await check('Sheets: a second process on the same sheet waits, then is refused, saying why; the first letting go frees it', async () => {
     const fake = await fakeSheets(), first = await createStore({ env, driver: await sheetsOn(fake) });
     let why = null; try { await sheetsOn(fake, { env: { PERSISTABLE_LEASE_WAIT: '1' } }); } catch (e) { why = e; }
@@ -248,6 +260,25 @@ if (FS) {
     await first.close();
     const second = await createStore({ env: Object.assign({}, env, { PERSISTABLE_LEASE_WAIT: '1' }), db: FS }); await second.close();
   });
+  await check('Firestore: a rollout (a new process started before the old one stops) listens at once, answers 503, and takes over when the old one is stopped', async () => {
+    const { spawn } = await import('node:child_process'), net = await import('node:net');
+    const free = () => new Promise(ok => { const t = net.createServer().listen(0, '127.0.0.1', () => { const p = t.address().port; t.close(() => ok(p)); }); });
+    const start = async () => { const port = await free(); const c = spawn(process.execPath, [path.join(root, 'server.mjs')], { env: Object.assign({}, process.env, env, { PORT: String(port), PERSISTABLE_DB: FS, PERSISTABLE_LEASE_WAIT: '60' }), stdio: ['ignore', 'pipe', 'pipe'] }); return { c, port }; };
+    const status = port => fetch('http://127.0.0.1:' + port + '/v1/s/roll-' + run + '/things', { headers: { Authorization: 'Bearer ' + 'k'.repeat(20) } }).then(r => r.status, () => 0);
+    const until = async (f, ms) => { const end = Date.now() + ms; for (;;) { const v = await f(); if (v) return v; if (Date.now() > end) return null; await new Promise(r => setTimeout(r, 200)); } };
+    const old = await start();
+    try {
+      if (!await until(async () => (await status(old.port)) === 200, 20000)) throw new Error('the first process never answered');
+      const fresh = await start();
+      try {
+        if (!await until(async () => (await status(fresh.port)) === 503, 10000)) throw new Error('the new process did not listen and answer 503 while the old one held the lease');
+        old.c.kill('SIGTERM');
+        const gone = await until(() => (old.c.exitCode !== null || old.c.signalCode !== null), 10000);
+        if (gone === null) throw new Error('the old process did not stop on SIGTERM');
+        if (!await until(async () => (await status(fresh.port)) === 200, 15000)) throw new Error('the new process did not take over after the old one stopped');
+      } finally { fresh.c.kill('SIGTERM'); await until(() => (fresh.c.exitCode !== null || fresh.c.signalCode !== null), 10000); }
+    } finally { if (old.c.exitCode === null && old.c.signalCode === null) old.c.kill('SIGKILL'); }
+  });
   await check('Firestore: removing a whole space is one write, and its documents are deleted after', async () => {
     const store = await createStore({ env, db: FS }), space = 'gone-' + run, at = p => 'http://store/v1/s/' + space + '/' + p;
     for (let i = 0; i < 30; i++) { const r = await store.fetch(new Request(at('things'), { method: 'POST', headers: { Authorization: 'Bearer ' + 'k'.repeat(20), 'Content-Type': 'application/json' }, body: JSON.stringify({ data: { i } }) })); if (r.status !== 201) throw new Error('create ' + r.status); }
@@ -262,6 +293,22 @@ if (FS) {
     const left = q.filter(x => x.document);
     const objects = left.filter(d => d.document.fields.key.stringValue.startsWith('o:things:'));
     if (objects.length !== 1) throw new Error(objects.length + ' objects left for the space, of the 30 removed and the 1 made after');
+  });
+  await check('Firestore: a process stopped before deleting a removed space\'s old documents leaves them to the next one', async () => {
+    const space = 'crash-' + run, at = p => 'http://store/v1/s/' + space + '/' + p, who = { Authorization: 'Bearer ' + 'k'.repeat(20), 'Content-Type': 'application/json' };
+    const first = await createStore({ env, db: FS });
+    for (let i = 0; i < 12; i++) if ((await first.fetch(new Request(at('things'), { method: 'POST', headers: who, body: JSON.stringify({ data: { i } }) }))).status !== 201) throw new Error('create');
+    await first.close();
+    /* what a process stopped just after removing the space leaves: the space moved on a generation, nothing swept */
+    const name = 'projects/demo-persistable/databases/(default)/documents/persistable_spaces/' + crypto.createHash('sha256').update(space).digest('hex');
+    const set = await fetch(emulated + ':commit', { method: 'POST', headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' }, body: JSON.stringify({ writes: [{ update: { name, fields: { space: { stringValue: space }, gen: { integerValue: '1' } } } }] }) });
+    if (!set.ok) throw new Error('could not set up the stopped state: ' + set.status + ' ' + await set.text());
+    const next = await createStore({ env, db: FS });
+    if ((await (await next.fetch(new Request(at('things'), { headers: who }))).json()).length) throw new Error('the removed objects are still listed');
+    await next.close();
+    const q = await (await fetch(emulated + ':runQuery', { method: 'POST', headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' }, body: JSON.stringify({ structuredQuery: { from: [{ collectionId: 'persistable_kv' }], where: { fieldFilter: { field: { fieldPath: 'space' }, op: 'EQUAL', value: { stringValue: space } } } } }) })).json();
+    const left = q.filter(x => x.document).length;
+    if (left) throw new Error(left + ' old documents left after the next process ran');
   });
 }
 fs.rmSync(dir, { recursive: true, force: true });

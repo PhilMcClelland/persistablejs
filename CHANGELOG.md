@@ -6,7 +6,7 @@ Every file says its version in its first line, and a page can ask the client wit
 
 `server.mjs` keeps its data in two more places, for organisations on Google. Pages, data and other stores are unchanged.
 
-- Firestore: `PERSISTABLE_DB=firestore://<project id>`. No package; signs in as the Cloud Run service, or with a key file in `GOOGLE_APPLICATION_CREDENTIALS`. One process per database, held by a lease. See [docs/server.md](docs/server.md).
+- Firestore: `PERSISTABLE_DB=firestore://<project id>`. No package; signs in as the Cloud Run service, or with a key file in `GOOGLE_APPLICATION_CREDENTIALS`. One process per database, held by a lease; a new process listens at once (503 until it holds the lease) and a stopped one lets go, so a Cloud Run deploy hands over in seconds. See [docs/server.md](docs/server.md).
 - A Google Sheet: `PERSISTABLE_DB=sheets://<spreadsheet id>`, shared with the service account. A readable tab of one row per object; the sheet is kept in memory and each change is one call to Google (about one a second at most). See [docs/server.md](docs/server.md).
 - Checks: `tests/golden.mjs --server --firestore` (on the emulator) and `--sheets` (on a stand-in for the API, `tests/fake-sheets.mjs`) check both keep exactly what the Worker keeps, and `tests/server.mjs` runs `verify.mjs` against each, in CI.
 

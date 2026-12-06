@@ -312,7 +312,25 @@ export async function createStore({ env = process.env, db = env.PERSISTABLE_DB, 
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const store = await createStore(), port = Number(process.env.PORT) || 8787, host = process.env.HOST || '127.0.0.1';
-  const at = await store.listen(port, host);
+  /* Listening comes first, answering 503 until the storage is ready: a store on Firestore or a sheet waits for the
+     lease, and a platform that rolls out a new process before stopping the old one (Cloud Run) sends traffic to the new
+     one only once it listens, then stops the old one, which lets go of the lease as it goes (SIGTERM, below). */
+  const port = Number(process.env.PORT) || 8787, host = process.env.HOST || '127.0.0.1';
+  let store = null, stopping = false;
+  const front = http.createServer((req, res) => {
+    if (store) return void store.server.emit('request', req, res);
+    res.writeHead(503, { 'Retry-After': '5', 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }); res.end('{"error":"starting"}');
+  });
+  front.on('upgrade', (req, socket, head) => { if (store) store.server.emit('upgrade', req, socket, head); else socket.end('HTTP/1.1 503 Service Unavailable\r\nRetry-After: 5\r\nConnection: close\r\n\r\n'); });
+  const at = await new Promise(ok => front.listen(port, host, () => ok(front.address())));
+  const stop = async () => {
+    if (stopping) return; stopping = true;
+    front.close();
+    if (store) await store.close().catch(e => console.error(e.message));
+    process.exit(0);
+  };
+  process.on('SIGTERM', stop); process.on('SIGINT', stop);
+  store = await createStore();
+  if (stopping) { await store.close(); process.exit(0); }
   console.log('Persistable.js store on http://' + at.address + ':' + at.port + (process.env.PERSISTABLE_DB ? ', keeping ' + process.env.PERSISTABLE_DB : ', in memory only (set PERSISTABLE_DB to keep it)'));
 }

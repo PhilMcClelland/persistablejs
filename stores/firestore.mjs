@@ -90,16 +90,30 @@ export async function connect(url, { env: given = process.env } = {}) {
     if (onlyNames) { q.structuredQuery.select = { fields: [{ fieldPath: '__name__' }] }; q.structuredQuery.limit = 400; }
     return (await call('POST', ':runQuery', q)).filter(x => x.document).map(x => x.document);
   }
+  /* a removed space's old generations, deleted after; the space's record says how far that got (swept), so a process
+     stopped part way through leaves the rest to the next one, which carries on at start */
   let sweeping = Promise.resolve();
-  function sweep(space, gen) {
-    const lo = sk(space, gen, ''), hi = lo + '￿';
+  function sweep(space, from, to) {
     sweeping = sweeping.then(async () => {
-      for (;;) {
-        const docs = await range(lo, hi, true);
-        if (!docs.length) return;
-        await call('POST', ':commit', { writes: docs.map(d => ({ delete: d.name })) });
+      for (let g = from; g < to; g++) {
+        const lo = sk(space, g, ''), hi = lo + '￿';
+        for (;;) {
+          const docs = await range(lo, hi, true);   // at most 400 at a time, under a commit's 500 writes
+          if (!docs.length) break;
+          await call('POST', ':commit', { writes: docs.map(d => ({ delete: d.name })) });
+        }
       }
-    }).catch(e => console.error('persistable: could not delete a removed space\'s old documents (they are unseen): ' + e.message));
+      await call('POST', ':commit', { writes: [{ update: { name: docName(SPACES, hash(space)), fields: { swept: { integerValue: String(to) } } }, updateMask: { fieldPaths: ['swept'] } }] });
+    }).catch(e => console.error('persistable: could not delete a removed space\'s old documents (they are unseen, and deleted at the next start): ' + e.message));
+  }
+  for (let page = ''; ;) {
+    const got = await call('GET', '/' + SPACES + '?pageSize=300' + (page ? '&pageToken=' + encodeURIComponent(page) : ''));
+    for (const d of (got && got.documents) || []) {
+      const f = d.fields, gen = Number(f.gen.integerValue), swept = f.swept ? Number(f.swept.integerValue) : 0;
+      if (swept < gen) sweep(f.space.stringValue, swept, gen);
+    }
+    if (!got || !got.nextPageToken) break;
+    page = got.nextPageToken;
   }
 
   const driver = {
@@ -117,7 +131,7 @@ export async function connect(url, { env: given = process.env } = {}) {
     commit: async (space, writes, cleared) => {
       check();
       const was = await genOf(space), gen = cleared ? was + 1 : was, out = [];
-      if (cleared) out.push({ update: { name: docName(SPACES, hash(space)), fields: { space: str(space), gen: { integerValue: String(gen) } } } });
+      if (cleared) out.push({ update: { name: docName(SPACES, hash(space)), fields: { space: str(space), gen: { integerValue: String(gen) } } }, updateMask: { fieldPaths: ['space', 'gen'] } });
       for (const [k, v] of writes) {
         const name = docName(KV, hash(sk(space, gen, k)));
         if (v === undefined) { if (!cleared) out.push({ delete: name }); }
@@ -125,7 +139,7 @@ export async function connect(url, { env: given = process.env } = {}) {
       }
       if (!out.length) return;
       await call('POST', ':commit', { writes: out });
-      if (cleared) { gens.set(space, gen); sweep(space, was); }
+      if (cleared) { gens.set(space, gen); sweep(space, was, gen); }
     },
     close: async () => {
       clearInterval(renew);

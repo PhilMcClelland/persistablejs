@@ -5,6 +5,7 @@
 //   const fake = await fakeSheets(); ... connect('sheets://' + fake.id, { endpoint: fake.endpoint, token: async () => 'x' })
 //   fake.fail = 'before'   the next batchUpdate fails and changes nothing
 //   fake.fail = 'after'    the next batchUpdate is applied, then answers 500 (a write that timed out but was kept)
+//   fake.busy = n          the next n calls answer 429 (past Google's quota)
 //   fake.grid(title)       a tab's cells, to look at or to change as a person might (sorting it, say)
 import http from 'node:http';
 import crypto from 'node:crypto';
@@ -12,7 +13,7 @@ import crypto from 'node:crypto';
 export async function fakeSheets() {
   const id = 'fake' + crypto.randomBytes(12).toString('hex');
   let sheets = [], nextId = 1;   // { sheetId, title, rows, cols, cells: string[][] }
-  const fake = { id, fail: null, batches: 0, grid: title => (sheets.find(s => s.title === title) || {}).cells };
+  const fake = { id, fail: null, busy: 0, batches: 0, grid: title => (sheets.find(s => s.title === title) || {}).cells };
   const clone = () => sheets.map(s => Object.assign({}, s, { cells: s.cells.map(r => r.slice()) }));
   function apply(requests) {
     const work = clone();
@@ -67,6 +68,8 @@ export async function fakeSheets() {
       const u = new URL(req.url, 'http://x'), prefix = '/v4/spreadsheets/' + id;
       if (!u.pathname.startsWith(prefix)) return send(404, { error: { code: 404, message: 'Requested entity was not found.' } });
       const rest = u.pathname.slice(prefix.length);
+      if (req.url.length > 8000) return send(400, { error: { code: 400, message: 'the address is too long (Google refuses these too)' } });
+      if (fake.busy > 0) { fake.busy--; return send(429, { error: { code: 429, message: 'Quota exceeded for quota metric \'Write requests\'' } }); }
       try {
         if (req.method === 'GET' && rest === '') return send(200, { sheets: sheets.map(s => ({ properties: { sheetId: s.sheetId, title: s.title, gridProperties: { rowCount: s.rows, columnCount: s.cols } } })) });
         if (req.method === 'POST' && rest === ':batchUpdate') {
