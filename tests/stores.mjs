@@ -28,7 +28,7 @@ await step('every file says which version it is, and it is the one the changelog
   eq(Persistable.version, latest, 'Persistable.version');
 });
 await step('with no store named, the Worker is used, and it wants a url', async () => { let why = null; try { Persistable({}); } catch (e) { why = e.message; } if (!/url is required/.test(why || '')) throw new Error('got: ' + why); });
-await step('a store that is not loaded is refused by name', async () => { for (const name of ['supabase', 'constructor', 'toString']) { let why = null; try { Persistable({ store: name, url: 'https://x.example' }); } catch (e) { why = e.message; } if (!/no store named/.test(why || '')) throw new Error(name + ' got: ' + why); } });
+await step('a store that is not loaded is refused by name, saying which script to add', async () => { for (const name of ['supabase', 'constructor', 'toString']) { let why = null; try { Persistable({ store: name, url: 'https://x.example' }); } catch (e) { why = e.message; } if (!/no store named/.test(why || '')) throw new Error(name + ' got: ' + why); if (name === 'supabase' && !/stores\/supabase\.js/.test(why)) throw new Error('no script named: ' + why); } });
 await step('a store can be a function, and the client checks names and ids before asking it', async () => {
   const m = memory(), db = Persistable({ store: (o, k) => m.make(o, k), space: 'here' }), things = db.collection('things');
   eq(await db.me(), { id: 'me-in-here' }, 'me');

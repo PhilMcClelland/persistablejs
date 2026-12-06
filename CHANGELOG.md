@@ -2,6 +2,10 @@
 
 Every file says its version in its first line, and a page can ask the client with `Persistable.version`. A deployed store runs whatever `worker.js` it was deployed with. After pulling a change to `worker.js`, deploy again; copy `persistable.js` again when it changes.
 
+## Unreleased
+
+- A store that is named and not loaded is refused with the script tag to add (`stores/<name>.js`).
+
 ## 0.5.0
 
 A store on a machine of your own, in SQLite or in the Postgres you already run, from the same rules as the Worker. Nothing a page sees changed: pages and deployed stores keep working as they are, and copying the new `persistable.js` only changes its version.

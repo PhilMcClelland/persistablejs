@@ -150,7 +150,7 @@
     opt = opt || {};
     var pick = opt.store == null ? 'worker' : opt.store;
     var build = typeof pick === 'function' ? pick : (typeof pick === 'string' && Object.prototype.hasOwnProperty.call(make.stores, pick)) ? make.stores[pick] : null;
-    if (!build) throw new Error('persistable: no store named "' + pick + '" is loaded (its file goes after persistable.js)');
+    if (!build) throw new Error('persistable: no store named "' + pick + '" is loaded: add <script src=".../stores/' + pick + '.js"></script> after persistable.js');
     /* a page with no real site (opened from a file, or in a sandboxed frame) has an origin of "null" in one browser and
        "file://" in another: anything that is not a web address counts as none */
     var origin = root.location && root.location.origin, space = String(opt.space || (/^http/.test(origin || '') ? origin : 'default'));
