@@ -29,7 +29,7 @@ The session store is left out of the table: it keeps one tab's objects in `sessi
 
 | | Worker | Supabase | Your own machine (`server.mjs`) |
 | --- | --- | --- | --- |
-| Where the data is | Your Cloudflare account | Your Postgres | A SQLite file on it, or your Postgres (Cloud SQL, RDS, Neon…) |
+| Where the data is | Your Cloudflare account | Your Postgres | A SQLite file on it, your Postgres (Cloud SQL, RDS, Neon…), your Firestore, or a Google Sheet |
 | Setup | One deploy | A project, a setting and one SQL file | `node server.mjs`, behind HTTPS |
 | A person is | A secret the browser makes up | An anonymous sign-in (with a token, none) | As the Worker |
 | Changes arrive | Pushed, at once, with the object | Pushed, at once; the client fetches the object | As the Worker |
@@ -37,7 +37,7 @@ The session store is left out of the table: it keeps one tab's objects in `sessi
 | Tokens from your own site | Signed with a private key (ES256) or a shared secret (HS256) | A shared secret only (HS256): its SQL cannot check a signature | As the Worker |
 | The owner's way in | `ADMIN_SECRET`, or an owner's token | An owner's token, or the SQL editor | As the Worker |
 | Closing it to other websites | `ALLOW_ORIGINS` | Not available | `ALLOW_ORIGINS` |
-| How many spaces | No limit | 200000 objects and 200 MB in all | The disk's, or the database's |
+| How many spaces | No limit | 200000 objects and 200 MB in all | The disk's, or the database's; a sheet, about one change a second (Google's 60 writes a minute) |
 | Writes in a minute | No limit | 10 MB a person; past 100 MB in all, only light writers go on | 10 MB a client address (`PERSISTABLE_WRITES`) |
 | Text it will not keep | None | A NUL character, or half of an emoji (a lone surrogate) | None |
 

@@ -2,6 +2,14 @@
 
 Every file says its version in its first line, and a page can ask the client with `Persistable.version`. A deployed store runs whatever `worker.js` it was deployed with. After pulling a change to `worker.js`, deploy again; copy `persistable.js` again when it changes.
 
+## Unreleased
+
+`server.mjs` keeps its data in two more places, for organisations on Google. Pages, data and other stores are unchanged.
+
+- Firestore: `PERSISTABLE_DB=firestore://<project id>`. No package; signs in as the Cloud Run service, or with a key file in `GOOGLE_APPLICATION_CREDENTIALS`. One process per database, held by a lease. See [docs/server.md](docs/server.md).
+- A Google Sheet: `PERSISTABLE_DB=sheets://<spreadsheet id>`, shared with the service account. A readable tab of one row per object; the sheet is kept in memory and each change is one call to Google (about one a second at most). See [docs/server.md](docs/server.md).
+- Checks: `tests/golden.mjs --server --firestore` (on the emulator) and `--sheets` (on a stand-in for the API, `tests/fake-sheets.mjs`) check both keep exactly what the Worker keeps, and `tests/server.mjs` runs `verify.mjs` against each, in CI.
+
 ## 0.8.0
 
 The Worker lets go of listeners that have gone quiet, and the Supabase SQL is checked without a project. Pages, data and stores keep working. A script of your own that listens on `_watch` now has to send `ping` at least once a minute (persistable.js does, every 30 seconds). Deploy the Worker again.

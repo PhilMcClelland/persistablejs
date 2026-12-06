@@ -18,7 +18,7 @@ Rules:
 - A fresh deploy answers any website. Before the address is in a page other people can see, do `SETUP.md`, "Before the address is public" (`ALLOW_ORIGINS`), and tell the person what it does not stop. Once it is set it also turns away the prototype on `http://localhost` and pages opened from a file, until their origins are listed.
 - Do not store anything private. Anyone with the prototype's link can read the data, and can pass the link on.
 - If the person's data should be in Supabase and not on Cloudflare: `stores/SUPABASE.md`. The page then loads `stores/supabase.js` after `persistable.js` and passes `store: 'supabase'`; everything else in this file is the same.
-- If the person would rather run it on a machine of their own (a NAS, a VPS, Cloud Run, Fly.io), or keep the data in a Postgres they already have (Cloud SQL, RDS, Neon): `docs/server.md`. Pages use it exactly as they use the Worker.
+- If the person would rather run it on a machine of their own (a NAS, a VPS, Cloud Run, Fly.io), or keep the data in a Postgres they already have (Cloud SQL, RDS, Neon), in Firestore, or in a Google Sheet: `docs/server.md`. Pages use it exactly as they use the Worker.
 - To read or change the data yourself, from a script: `docs/http.md`. Make one random secret, keep it in an env file between calls so you stay one person, and never type it into a command.
 - Do not edit a copied `persistable.js`. Changes belong in this repo.
 - The full client API is in the comment at the top of `persistable.js`; the store's addresses are in the comment at the top of `worker.js`, and its rules and limits are in `core.js` (the constants at its top), which `worker.js` imports.

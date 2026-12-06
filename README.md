@@ -46,7 +46,7 @@ Working with an agent? Tell it "Add github.com/PhilMcClelland/persistablejs to t
 | --- | --- | --- |
 | Cloudflare Worker (the default) | Most of the time. Changes are pushed live, and a key in the link keeps data among the people you send it to. | [SETUP.md](SETUP.md) |
 | Supabase | You already have a project, or want the data in Postgres. | [stores/SUPABASE.md](stores/SUPABASE.md) |
-| A machine of your own | You would rather not use Cloudflare or Supabase: a NAS, a VPS, Cloud Run, Fly.io, or your laptop. Same as the Worker, kept in a SQLite file, or in the Postgres you already run (Cloud SQL, RDS, Neon). | [docs/server.md](docs/server.md) |
+| A machine of your own | You would rather not use Cloudflare or Supabase: a NAS, a VPS, Cloud Run, Fly.io, or your laptop. Same as the Worker, kept in a SQLite file, in the Postgres you already run (Cloud SQL, RDS, Neon), in Firestore, or in a Google Sheet your people can read. | [docs/server.md](docs/server.md) |
 | Browser session | You are starting out, or the demo should send nothing anywhere. | None |
 | Your own | Your data belongs somewhere else. | [docs/stores.md](docs/stores.md) |
 

@@ -46,6 +46,16 @@ jobs:
         run: PERSISTABLE_VERIFY_MOCK=sql node verify.mjs --store supabase https://sql.invalid ci-key
         env:
           PERSISTABLE_PG: postgres://postgres@127.0.0.1:5432/postgres
+      - name: The server keeping its data in a Google Sheet (a stand-in for the API) keeps exactly what the Worker keeps
+        run: node tests/golden.mjs --server --sheets
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: The server keeping its data in Firestore (the emulator) keeps exactly what the Worker keeps, and is checked as a deployed store
+        run: |
+          echo '{"emulators":{"firestore":{"port":8085,"host":"127.0.0.1"},"ui":{"enabled":false}}}' > firebase.json
+          npx -y firebase-tools@15.38.1 emulators:exec --only firestore --project demo-persistable "node tests/golden.mjs --server --firestore && node tests/server.mjs"
       - name: The rules run the same on Node, Deno and Bun
         run: node tests/portable.mjs
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
@@ -67,4 +77,4 @@ jobs:
       - name: The client
         run: node tests/client.mjs
       - name: The files parse
-        run: node --check worker.js && node --check persistable.js && node --check verify.mjs && node --check tests/supabase-pg.mjs && node --check token.mjs && node --check newtoken.mjs && node --check newkey.mjs && node --check stores/supabase.js && node --check stores/session.js
+        run: node --check worker.js && node --check persistable.js && node --check verify.mjs && node --check tests/supabase-pg.mjs && node --check stores/firestore.mjs && node --check stores/sheets.mjs && node --check stores/google.mjs && node --check tests/fake-sheets.mjs && node --check token.mjs && node --check newtoken.mjs && node --check newkey.mjs && node --check stores/supabase.js && node --check stores/session.js
