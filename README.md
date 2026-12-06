@@ -82,6 +82,10 @@ It is right for prototypes and wrong for anything private. A key keeps strangers
 
 Issues are welcome. Report a security problem privately, as [SECURITY.md](SECURITY.md) describes.
 
+## Thanks
+
+Persistable.js's API is inspired by quick.db, the data store in Quick, Shopify's internal hosting platform. Thanks to Daniel Beauchamp and Alex Pilon: [Quick: An internal hosting platform for the AI era](https://shopify.engineering/quick).
+
 ## License
 
 [MIT](LICENSE)
