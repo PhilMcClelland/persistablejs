@@ -42,6 +42,10 @@ jobs:
         run: node tests/server.mjs
         env:
           PERSISTABLE_PG: postgres://postgres@127.0.0.1:5432/postgres
+      - name: stores/supabase.sql itself, on Postgres with Supabase's few pieces stood in for, checked as a deployed store
+        run: PERSISTABLE_VERIFY_MOCK=sql node verify.mjs --store supabase https://sql.invalid ci-key
+        env:
+          PERSISTABLE_PG: postgres://postgres@127.0.0.1:5432/postgres
       - name: The rules run the same on Node, Deno and Bun
         run: node tests/portable.mjs
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
@@ -63,4 +67,4 @@ jobs:
       - name: The client
         run: node tests/client.mjs
       - name: The files parse
-        run: node --check worker.js && node --check persistable.js && node --check verify.mjs && node --check token.mjs && node --check newtoken.mjs && node --check newkey.mjs && node --check stores/supabase.js && node --check stores/session.js
+        run: node --check worker.js && node --check persistable.js && node --check verify.mjs && node --check tests/supabase-pg.mjs && node --check token.mjs && node --check newtoken.mjs && node --check newkey.mjs && node --check stores/supabase.js && node --check stores/session.js

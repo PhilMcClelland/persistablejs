@@ -12,7 +12,8 @@ if (!url || !['worker', 'supabase'].includes(store) || (!worker && !apiKey)) { c
 const here = path.dirname(fileURLToPath(import.meta.url));
 // PERSISTABLE_VERIFY_MOCK=1 runs the same checks against tests/mock.mjs (the Worker's code in Node; no account needed)
 const mock = !!process.env.PERSISTABLE_VERIFY_MOCK;
-const stand = mock ? await import(path.join(here, 'tests', worker ? 'mock.mjs' : 'mock-supabase.mjs')) : null, fetch = mock ? stand.default : globalThis.fetch;
+/* PERSISTABLE_VERIFY_MOCK=sql with --store supabase: stores/supabase.sql itself on Postgres (tests/supabase-pg.mjs, PERSISTABLE_PG) */
+const stand = mock ? await import(path.join(here, 'tests', worker ? 'mock.mjs' : process.env.PERSISTABLE_VERIFY_MOCK === 'sql' ? 'supabase-pg.mjs' : 'mock-supabase.mjs')) : null, fetch = mock ? stand.default : globalThis.fetch;
 const ctx = { fetch, console, atob, crypto: globalThis.crypto, WebSocket: mock ? stand.Socket : globalThis.WebSocket, setTimeout, clearTimeout, setInterval, clearInterval };
 ctx.globalThis = ctx; ctx.window = ctx;
 for (const file of worker ? ['persistable.js'] : ['persistable.js', 'stores/' + store + '.js']) vm.runInNewContext(fs.readFileSync(path.join(here, file), 'utf8'), ctx);
@@ -34,8 +35,8 @@ const sendToken = async t => (worker ? await fetch(at('things') + '?token=' + en
 console.log('Persistable.js (' + store + '): ' + url + '\nspace: ' + space);
 if (worker) await step('the address answers as Persistable.js', async () => { const r = await fetch(url.replace(/\/+$/, '') + '/'); const j = await r.json(); if (j.service !== 'persistable') throw new Error('unexpected answer: ' + JSON.stringify(j)); });
 else await step('the project answers, and the functions from stores/supabase.sql are there', async () => { const me = await person().me(); if (!me || !/^[0-9a-f]{32}$/.test(me.id)) throw new Error('unexpected answer: ' + JSON.stringify(me)); });
-if (failed && !worker) { console.log('\nThe project has to answer before anything else can be checked. Is the address right, has stores/supabase.sql been run in it, and are anonymous sign-ins turned on? See stores/SUPABASE.md.'); process.exit(1); }
-if (failed) { console.log('\nThe address has to answer before anything else can be checked. Is the Worker deployed, and is this its address?\nA first deploy can take up to a minute to start answering.'); process.exit(1); }
+if (failed && !worker) { if (stand && stand.close) await stand.close(); console.log('\nThe project has to answer before anything else can be checked. Is the address right, has stores/supabase.sql been run in it, and are anonymous sign-ins turned on? See stores/SUPABASE.md.'); process.exit(1); }
+if (failed) { if (stand && stand.close) await stand.close(); console.log('\nThe address has to answer before anything else can be checked. Is the Worker deployed, and is this its address?\nA first deploy can take up to a minute to start answering.'); process.exit(1); }
 await step('two browsers are two different people', async () => { const a = await ada.me(), b = await ben.me(); if (!a.id || !b.id || a.id === b.id) throw new Error('expected two distinct ids'); });
 await step('the same secret is a different person in another space', async () => { const kept = memory(), a = await person({ storage: kept }).me(), b = await person({ storage: kept }).me(), c = await person({ storage: kept, space: space + '-other' }).me(); if (a.id !== b.id) throw new Error('one browser was two people in one space'); if (a.id === c.id) throw new Error('the same id in two spaces'); });
 const pushed = [], large = [], stop = ben.watch((name, what) => pushed.push(what || { collection: name })), stopLarge = things(ben).subscribe({ onUpdate: o => large.push(o) });
@@ -102,6 +103,23 @@ if (!worker) await step('nobody but the database can send on a space\'s channel,
   try { ws.close(); } catch (_) { /* closed */ }
   if (said === 'ok') throw new Error('a message from a page was taken');
 });
+if (!worker) await step('a message sent on the public channel of the same name never reaches a page', async () => {
+  const { topic } = await ada.me(), target = await things(ada).create({ label: 'forge target' });
+  const listener = person({ poll: 600000, WebSocket: ctx.WebSocket }), heard = [];
+  const stop = things(listener).subscribe({ onCreate: o => heard.push('create ' + o.id), onUpdate: o => heard.push('update ' + o.id), onDelete: id => heard.push('delete ' + id) });
+  await wait(lag); heard.length = 0;
+  const ws = new ctx.WebSocket(url.replace(/^(https?:\/\/[^\/?#]+).*$/i, '$1').replace(/^http/, 'ws') + '/realtime/v1/websocket?apikey=' + encodeURIComponent(apiKey) + '&vsn=1.0.0');
+  const joined = await new Promise(ok => {
+    const t = setTimeout(() => ok('no answer'), 10000);
+    ws.onopen = () => ws.send(JSON.stringify({ topic: 'realtime:' + topic, event: 'phx_join', payload: { config: { broadcast: { self: false, ack: true }, presence: { key: '' }, private: false } }, ref: '1', join_ref: '1' }));
+    ws.onmessage = e => { const m = JSON.parse(String(e.data)); if (m.ref === '1' && m.event === 'phx_reply') { clearTimeout(t); ok(m.payload.status); } };
+  });
+  if (joined === 'ok') ws.send(JSON.stringify({ topic: 'realtime:' + topic, event: 'broadcast', payload: { type: 'broadcast', event: 'change', payload: { collection: 'things', op: 'delete', id: target.id } }, ref: '2', join_ref: '1' }));
+  await wait(lag * 2);
+  try { ws.close(); } catch (_) { /* closed */ }
+  stop(); await things(ada).remove(target.id);
+  if (heard.length) throw new Error('a page acted on a message from the public channel: ' + JSON.stringify(heard));
+});
 if (mock && !worker) await step('where Realtime cannot be had, the client asks instead, and says so once', async () => {
   stand.realtime.on = false; const said = [], was = ctx.console; ctx.console = Object.assign(Object.create(was), { info: m => said.push(m) });
   try {
@@ -113,7 +131,7 @@ if (mock && !worker) await step('where Realtime cannot be had, the client asks i
     if (said.filter(m => /live changes are not available/.test(m)).length !== 1) throw new Error('said ' + JSON.stringify(said));
   } finally { stand.realtime.on = true; ctx.console = was; }
 });
-if (mock && !worker) await step('a project on an older stores/supabase.sql, which would ignore a key, is refused, not used', async () => {
+if (mock && !worker && stand.older) await step('a project on an older stores/supabase.sql, which would ignore a key, is refused, not used', async () => {
   stand.older.on = true;
   try { await refuses('a circle on an older project', undefined, () => things(person({ key: 'a-key-for-an-older-project-0123' })).create({ label: 'should not be open' })); }
   finally { stand.older.on = false; }
@@ -144,6 +162,14 @@ else {
   let theirs;
   await step('with a token, the store takes the site\'s word for the space and the person', async () => { await eve.ready(); const me = await eve.me(), again = await by('eve').me(); if (eve.space !== space || me.name !== 'Eve' || me.id !== again.id || me.id === (await fay.me()).id) throw new Error('unexpected: ' + JSON.stringify(me)); });
   await step('a space reached by token is its own', async () => { theirs = await things(eve).create({ label: 'by token' }); const inside = await things(fay).list(), outside = await things(person()).list(); if (inside.length !== 1 || outside.some(o => o.id === theirs.id)) throw new Error('inside ' + inside.length + ', outside ' + outside.length); });
+  await step('with a token, changes are pushed, not asked for', async () => {
+    const listener = ctx.Persistable(Object.assign({ url, fetch, WebSocket: ctx.WebSocket, token: () => token(SECRET, { space, person: 'gil' }) }, worker ? {} : { store, apiKey }, { poll: 600000 })), heard = [];
+    const stop = listener.collection('pushed-token').subscribe({ onCreate: o => heard.push(o.id) });
+    await wait(lag); const o = await eve.collection('pushed-token').create({ label: 'by token, pushed' });
+    for (let i = 0; i < 40 && !heard.includes(o.id); i++) await wait(250);
+    stop(); await eve.collection('pushed-token').remove(o.id);
+    if (!heard.includes(o.id)) throw new Error('not heard within ten seconds, with asking slowed to once in ten minutes');
+  });
   await step('with a token, everyone the site let in is trusted: someone else changes the data and deletes, and the object still says who made it', async () => {
     const changed = await things(fay).update(theirs.id, { label: 'changed by fay' });
     if (changed.data.label !== 'changed by fay' || changed.owner !== theirs.owner) throw new Error('after the change: ' + JSON.stringify(changed).slice(0, 200));
@@ -225,5 +251,6 @@ if (!worker) {
     await step('a token signed with the private key that only reads changes nothing', async () => { await refuses('a reader writing', 403, () => signed('ivy', { read: true }).collection('things').create({})); });
   }
 }
+if (stand && stand.close) await stand.close();
 console.log(failed ? '\n' + failed + ' check(s) failed. See ' + (worker ? 'SETUP.md' : 'stores/SUPABASE.md') + '.' : '\nAll checks passed.');
 process.exit(failed ? 1 : 0);

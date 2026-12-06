@@ -4,6 +4,7 @@ Every file says its version in its first line, and a page can ask the client wit
 
 ## Unreleased
 
+- Checks: `stores/supabase.sql` itself now runs in CI, on Postgres with Supabase's few pieces stood in for (`tests/supabase-pg.mjs`), through every Supabase check in `verify.mjs`; before, only a JavaScript stand-in for it did. `verify.mjs` also checks that changes are pushed to a page that came with a token, and, on Supabase, that a message sent on the public channel of the same name never reaches a page.
 - The Worker lets go of a listener it has not heard from for 75 seconds, as `server.mjs` does: a browser that vanished without closing (a laptop shut, a dropped network) no longer holds one of the space's 200 places. `persistable.js` pings every 30 seconds, so pages are unaffected; a script of your own that opens `_watch` must send `ping` at least once a minute. Nothing wakes a quiet space to do it: it is checked when there is a change to send or a listener asks for a place.
 
 ## 0.7.0
