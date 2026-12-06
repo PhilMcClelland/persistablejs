@@ -88,17 +88,17 @@ function spaceStore(driver, space, slow) {
   const later = slow ? () => new Promise(r => setTimeout(r, 0)) : () => null;   // for tests: each read waits a turn, as a store across a network would
   const parse = t => (t === undefined ? undefined : JSON.parse(t));
   return {
-    get: async key => { await later(); return writes.has(key) ? parse(writes.get(key)) : cleared ? undefined : parse(driver.read(space, key)); },
+    get: async key => { await later(); return writes.has(key) ? parse(writes.get(key)) : cleared ? undefined : parse(await driver.read(space, key)); },
     put: async (key, value) => { writes.set(key, JSON.stringify(value)); },
     delete: async key => { for (const k of [].concat(key)) writes.set(k, undefined); },
     deleteAll: async () => { writes = new Map(); cleared = true; },
     list: async ({ prefix = '' } = {}) => {
       await later();
-      const out = new Map(cleared ? [] : driver.scan(space, prefix));
+      const out = new Map(cleared ? [] : await driver.scan(space, prefix));
       for (const [k, v] of writes) if (k.startsWith(prefix)) { if (v === undefined) out.delete(k); else out.set(k, v); }
       return new Map([...out].sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => [k, JSON.parse(v)]));
     },
-    commit: () => { if (writes.size || cleared) driver.commit(space, writes, cleared); writes = new Map(); cleared = false; },
+    commit: async () => { if (writes.size || cleared) await driver.commit(space, writes, cleared); writes = new Map(); cleared = false; },
     drop: () => { writes = new Map(); cleared = false; }
   };
 }
@@ -106,7 +106,9 @@ function spaceStore(driver, space, slow) {
 /* What the server asks of any storage: run(space, fn) runs fn(store) as one whole request on that space, one at a
    time per space, and keeps its writes only if fn returns; fn gives back [answer, notices], and the notices reach
    onNotice's listeners (in every process that shares the storage) only once the writes are kept. A driver that keeps
-   keys in this process (memory, SQLite) gets that from queued(): a queue per space, and its writes held to the end.
+   keys in this process gets that from queued(): a queue per space, and its writes held to the end. Its read, scan and
+   commit may answer at once (memory, SQLite) or with a promise (a store across a network: stores/firestore.mjs,
+   stores/sheets.mjs); commit is whole or nothing.
    stores/postgres.mjs does it in the database, so any number of processes can share one. */
 export function queued(keys, { slow = false } = {}) {
   const queues = new Map(), heard = new Set();
@@ -117,7 +119,7 @@ export function queued(keys, { slow = false } = {}) {
         const store = spaceStore(keys, space, slow);
         try {
           const [answer, notices] = await fn(store);
-          store.commit();
+          await store.commit();
           for (const n of notices) for (const h of heard) h(n);
           return answer;
         } catch (e) { store.drop(); throw e; }
@@ -128,8 +130,8 @@ export function queued(keys, { slow = false } = {}) {
       return run;
     },
     onNotice(h) { heard.add(h); },
-    dump: async name => Object.fromEntries(keys.scan(name, '').map(([k, v]) => [k, JSON.parse(v)])),
-    close: async () => { if (keys.close) keys.close(); }
+    dump: async name => Object.fromEntries((await keys.scan(name, '')).map(([k, v]) => [k, JSON.parse(v)])),
+    close: async () => { if (keys.close) await keys.close(); }
   };
 }
 

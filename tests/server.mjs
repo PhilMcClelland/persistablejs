@@ -5,7 +5,7 @@
 import { spawn } from 'node:child_process'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 const here = path.dirname(fileURLToPath(import.meta.url)), root = path.join(here, '..');
-const { createStore } = await import(path.join(root, 'server.mjs'));
+const { createStore, memoryDriver } = await import(path.join(root, 'server.mjs'));
 const env = { TOKEN_SECRET: crypto.randomBytes(24).toString('hex'), ADMIN_SECRET: crypto.randomBytes(16).toString('hex') };
 /* and a key pair, so verify.mjs checks tokens signed with a private key too */
 const { privateKey: esPriv } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' }), esJwk = esPriv.export({ format: 'jwk' });
@@ -13,10 +13,15 @@ env.TOKEN_PUBLIC_KEY = JSON.stringify({ kty: 'EC', crv: 'P-256', x: esJwk.x, y: 
 const TOKEN_PRIVATE_KEY = JSON.stringify({ kty: 'EC', crv: 'P-256', x: esJwk.x, y: esJwk.y, d: esJwk.d });
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'persistable-server-'));
 const PG = process.env.PERSISTABLE_PG, run = Date.now().toString(36);
-const where = name => [['in memory', undefined], ['on a SQLite file', path.join(dir, name)]].concat(PG ? [['in Postgres', PG]] : []);
+/* a store across a network, played in memory: every read, scan and commit answers a turn later, as Firestore's or a
+   sheet's would (stores/firestore.mjs, stores/sheets.mjs), so the server is checked against answers that come later */
+const tick = () => new Promise(r => setImmediate(r));
+const later = (base = memoryDriver()) => ({ read: async (s, k) => { await tick(); return base.read(s, k); }, scan: async (s, p) => { await tick(); return base.scan(s, p); }, commit: async (s, w, c) => { await tick(); return base.commit(s, w, c); }, spaces: base.spaces });
+const LATER = Symbol('later'), opts = db => (db === LATER ? { driver: later() } : { db });
+const where = name => [['in memory', undefined], ['on a SQLite file', path.join(dir, name)], ['in a store that answers later', LATER]].concat(PG ? [['in Postgres', PG]] : []);
 let failed = 0;
 for (const [what, db] of where('store.db')) {
-  const store = await createStore({ env, db }), at = await store.listen(0, '127.0.0.1');
+  const store = await createStore(Object.assign({ env }, opts(db))), at = await store.listen(0, '127.0.0.1');
   const out = await new Promise(done => {
     const p = spawn(process.execPath, [path.join(root, 'verify.mjs'), 'http://127.0.0.1:' + at.port], { env: Object.assign({}, process.env, { TOKEN_SECRET: env.TOKEN_SECRET, TOKEN_PRIVATE_KEY }), stdio: ['ignore', 'pipe', 'pipe'] });
     let text = ''; p.stdout.on('data', d => { text += d; }); p.stderr.on('data', d => { text += d; });
@@ -30,7 +35,7 @@ for (const [what, db] of where('store.db')) {
 /* one request at a time per space: many writes at once, to one collection and to another space between them, and
    the counters still say exactly what is there (two requests interleaved would count from the same number) */
 for (const [what, db] of where('busy.db')) {
-  const store = await createStore({ env, db, slow: true }), secret = 'busy-secret-' + 'z'.repeat(12);   // slow: reads wait a turn, so overlapping requests would show
+  const store = await createStore(Object.assign({ env, slow: true }, opts(db))), secret = 'busy-secret-' + 'z'.repeat(12);   // slow: reads wait a turn, so overlapping requests would show
   const post = (space, i) => store.fetch(new Request('http://store/v1/s/' + space + '/things', { method: 'POST', headers: { Authorization: 'Bearer ' + secret, 'Content-Type': 'application/json' }, body: JSON.stringify({ data: { i, pad: 'x'.repeat(i % 7 * 50) } }) }));
   const A = 'busy-a-' + run, B = 'busy-b-' + run;
   const answers = await Promise.all(Array.from({ length: 200 }, (_, i) => post(i % 2 ? A : B, i)));
@@ -47,7 +52,7 @@ for (const [what, db] of where('busy.db')) {
   else console.log('  ok   ' + what + ', 200 writes at once to two spaces: every one kept, and the counters agree');
 }
 /* what a long-running process has to look after itself, which Cloudflare does for the Worker */
-const net = await import('node:net'), { memoryDriver } = await import(path.join(root, 'server.mjs'));
+const net = await import('node:net');
 const check = async (what, fn) => { try { await fn(); console.log('  ok   ' + what); } catch (e) { failed++; console.log('  FAIL ' + what + '\n       ' + (e && e.message)); } };
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const upgrade = (port, address) => { const sock = net.connect(port, '127.0.0.1'); sock.on('error', () => {}); sock.write('GET ' + address + ' HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n'); return sock; };
@@ -68,8 +73,8 @@ await check('a listener that has said nothing for a while is let go', async () =
   await wait(1200); await store.close();
   if (!ended) throw new Error('still open after a second of silence; heard ' + JSON.stringify(got.slice(0, 80)));
 });
-await check('nobody hears of a change whose write was not kept', async () => {
-  const base = memoryDriver(), driver = Object.assign({}, base, { commit: (space, writes, cleared) => { if ([...writes.keys()].some(k => k.startsWith('o:things:'))) throw new Error('disk full'); return base.commit(space, writes, cleared); } });
+for (const [how, make] of [['', () => memoryDriver()], [', in a store that answers later', () => later()]]) await check('nobody hears of a change whose write was not kept' + how, async () => {
+  const base = make(), driver = Object.assign({}, base, { commit: async (space, writes, cleared) => { await tick(); if ([...writes.keys()].some(k => k.startsWith('o:things:'))) throw new Error('disk full'); return base.commit(space, writes, cleared); } });
   const store = await createStore({ env, driver }), at = await store.listen(0, '127.0.0.1'), heard = [];
   const ws = new WebSocket('ws://127.0.0.1:' + at.port + '/v1/s/unkept/_watch?feed=2'); ws.onmessage = e => heard.push(String(e.data));
   await new Promise(r => { ws.onopen = r; });
