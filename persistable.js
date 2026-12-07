@@ -77,7 +77,8 @@
    Not with key or space: the token says both. Your server signs the token with the
    secret it shares with the store (token.mjs in the persistablejs repo does it; docs/access.md has the whole of it).
    The client asks for a new one shortly before the old runs out. A space reached by token is its own: nobody reaches
-   it without a token from your site, and inside it only an object's creator can change its `data` or delete it.
+   it without a token from your site, and inside it everyone is trusted, as in a circle: anyone may change or delete
+   anything, and each object still records who made it (a token that only reads still only reads).
    await db.ready() waits for the first token; after it db.space is the token's space, db.readOnly says whether the
    token only reads, and db.name is the name your server gave, or null ((await db.me()).name has it too). All three
    follow the latest token. If the function fails (your server says this visitor is not let in), calls reject with
