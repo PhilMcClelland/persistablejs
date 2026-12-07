@@ -86,6 +86,8 @@ Issues are welcome. Report a security problem privately, as [SECURITY.md](SECURI
 
 Persistable.js's API is inspired by quick.db, the data store in Quick, Shopify's internal hosting platform. Thanks to Daniel Beauchamp and Alex Pilon: [Quick: An internal hosting platform for the AI era](https://shopify.engineering/quick).
 
+The coffee ring on the website, `stain.webp`, is from [Coffee Stain P1000065](https://commons.wikimedia.org/wiki/File:Coffee_Stain_P1000065.JPG) by Nevit Dilmen, [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/), with the napkin removed. `stain.webp` is shared under the same licence; the code is MIT.
+
 ## License
 
 [MIT](LICENSE)

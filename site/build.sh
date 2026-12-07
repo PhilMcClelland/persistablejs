@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")"
 rm -rf dist
 mkdir dist
-git -C .. archive HEAD index.html | tar -x -C dist
+git -C .. archive HEAD index.html stain.webp | tar -x -C dist
 
 # Cloudflare Web Analytics for the deployed page only (Phil, 2026-11-28). The token stays out of the repo, so a fork
 # that builds this never reports to his account: set CF_BEACON_TOKEN in the deploying shell and the beacon is added to

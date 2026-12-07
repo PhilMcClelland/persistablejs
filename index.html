@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='white' stroke='black' stroke-width='1.5'%3E%3Cpath d='M4 3h13l3 3v15H4z'/%3E%3Cpath d='M8 3v5h7V3M7 21v-7h10v7'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cg transform='rotate(-6 50 50)'%3E%3Cpath d='M12.5 12.5C31 10 52 11.5 71.5 9L88.5 25.5C86.5 46 88.5 68 86.5 90.5C62 92 38 89 14 91C16 64 12 38 12.5 12.5Z' fill='%23fff' stroke='%23fff' stroke-width='14' stroke-linejoin='round'/%3E%3C/g%3E%3Cg transform='rotate(-6 50 50)'%3E%3Cpath d='M12.5 12.5C31 10 52 11.5 71.5 9L88.5 25.5C86.5 46 88.5 68 86.5 90.5C62 92 38 89 14 91C16 64 12 38 12.5 12.5Z' fill='%23000' stroke='%23000' stroke-width='4' stroke-linejoin='round'/%3E%3Cpath d='M34 12.5L62.5 11.5L62 34L35.5 33Z' fill='%23fff'/%3E%3Cpath d='M50.5 16L57 15.6L56.6 29.5L51 29.2Z' fill='%23000'/%3E%3Cpath d='M21.5 48.5L79.5 46.5L79 91L23 91.5Z' fill='%23fff'/%3E%3Cg fill='none' stroke='%23000' stroke-width='5.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M30 67C31.7 64.7 31.7 58.7 35 60C38.3 61.3 36.7 71 40 71C43.3 71 41.7 60 45 60C48.3 60 46.7 71 50 71C53.3 71 51.7 60 55 60C58.3 60 56.7 71 60 71C63.3 71 61.7 61 65 60C68.3 59 68.3 65.3 70 68'/%3E%3Cpath d='M30.5 81.5C36 80.5 43 81.5 50 80.5'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E">
 <title>Persistable.js</title>
 <meta name="description" content="Make your prototype persistable. A scrappy data API that lets you focus on your ideas, not your db.">
 <style>
@@ -18,7 +18,7 @@ body{margin:0;background:#fff;color:#000;font:16px/1.6 ui-monospace,SFMono-Regul
 a{color:inherit;text-underline-offset:3px}
 a:focus-visible,button:focus-visible{outline:2px solid #000;outline-offset:2px}
 /* the drawing fills its box edge to edge, so its left side is the column's left side */
-.disk{display:block;width:2.15rem;height:2.4rem;margin:0 0 1.25rem}
+.disk{display:block;width:clamp(2.2rem,5.2vw,2.6rem);height:clamp(2.2rem,5.2vw,2.6rem);margin:0 0 1.1rem -.15rem}
 h1{margin:0;font-size:clamp(1.6rem,5vw,2.5rem);line-height:1.2;font-weight:700;letter-spacing:-.02em;text-wrap:balance}
 .lede{margin:.75rem 0 0;max-width:48rem;font-size:1.125rem;line-height:1.5;text-wrap:pretty}
 .lede + .snippet{margin-top:clamp(1.5rem,4vw,2rem)}
@@ -37,11 +37,14 @@ h1{margin:0;font-size:clamp(1.6rem,5vw,2.5rem);line-height:1.2;font-weight:700;l
 .ar svg path{fill:none;stroke:currentColor;stroke-width:1}
 /* the last box turns over: one database at a time, because which one is not the point */
 .turn{position:relative;height:1.6rem;overflow:hidden}
-.turn span{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;opacity:0;translate:0 100%;transition:translate .4s ease,opacity .4s ease}
-.turn span.on{opacity:1;translate:0 0}
-.turn span.off{opacity:0;translate:0 -100%}
+/* a counter's wheel: the names roll through the slot and its edges cut them off; a quick turn that settles, then a rest.
+   A name waiting below jumps there with no transition, so it never crosses the slot on the way. */
+.turn span{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;translate:0 105%}
+.turn span.on,.turn span.off{transition:translate .34s cubic-bezier(.3,1.25,.5,1)}
+.turn span.on{translate:0 0}
+.turn span.off{translate:0 -105%}
 .all{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-@media (prefers-reduced-motion:reduce){.turn{height:auto}.turn span{position:static;opacity:1;translate:none;transition:none}}
+@media (prefers-reduced-motion:reduce){.turn{height:auto}.turn span{position:static;translate:none;transition:none}}
 
 /* how it's used, under the diagram: a collection, an object in it, live changes */
 .api{font-family:inherit;margin:0;padding:.1rem 0 .1rem .9rem;border-left:1px solid #000;font-size:.875rem;line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -55,12 +58,12 @@ h1{margin:0;font-size:clamp(1.6rem,5vw,2.5rem);line-height:1.2;font-weight:700;l
 
 footer{display:flex;flex-wrap:wrap;gap:.5rem 2rem;border-top:1px solid #000;padding-top:1rem;font-size:.875rem}
 @media (max-width:44rem){.snippet{flex-direction:column;width:100%}.snippet button{border-left:0;border-top:1px solid #000;padding:.75rem 1rem}.flow{flex-direction:column}.flow .arrow{width:2.25rem;rotate:90deg;margin:.9rem 0}}
-</style>
+body{position:relative;min-height:100vh}.spill{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:-1}.stain{position:absolute;right:-150px;top:calc(100vh - 307px);top:calc(100svh - 307px);width:470px;opacity:.32;transform:rotate(-14deg)}@media (max-width:700px){.stain{width:380px;right:-200px;top:calc(100vh - 170px);top:calc(100svh - 170px);opacity:.16}}</style>
 </head>
 <body>
 <main class="page">
   <div class="first">
-    <svg class="disk" viewBox="3.375 2.375 17.25 19.25" fill="none" stroke="currentColor" stroke-width="1.25" aria-hidden="true"><path d="M4 3h13l3 3v15H4z"/><path d="M8 3v5h7V3M7 21v-7h10v7"/></svg>
+    <svg class="disk" viewBox="0 0 100 100" aria-hidden="true"><g transform="rotate(-6 50 50)"><path d="M12.5 12.5C31 10 52 11.5 71.5 9L88.5 25.5C86.5 46 88.5 68 86.5 90.5C62 92 38 89 14 91C16 64 12 38 12.5 12.5Z" fill="#000" stroke="#000" stroke-width="4" stroke-linejoin="round"/><path d="M34 12.5L62.5 11.5L62 34L35.5 33Z" fill="#fff"/><path d="M50.5 16L57 15.6L56.6 29.5L51 29.2Z" fill="#000"/><path d="M21.5 48.5L79.5 46.5L79 91L23 91.5Z" fill="#fff"/><g fill="none" stroke="#000" stroke-width="5.6" stroke-linecap="round" stroke-linejoin="round"><path d="M30 67C31.7 64.7 31.7 58.7 35 60C38.3 61.3 36.7 71 40 71C43.3 71 41.7 60 45 60C48.3 60 46.7 71 50 71C53.3 71 51.7 60 55 60C58.3 60 56.7 71 60 71C63.3 71 61.7 61 65 60C68.3 59 68.3 65.3 70 68"/><path d="M30.5 81.5C36 80.5 43 81.5 50 80.5"/></g></g></svg>
     <h1>Make your prototype <span class="q">persistable</span>.</h1>
     <p class="lede">A scrappy data API that lets you focus on your ideas, not your&nbsp;db.</p>
     <div class="snippet">
@@ -87,6 +90,8 @@ notes.subscribe({ onCreate, onUpdate, onDelete });</code></pre>
     <span><a href="https://crittablejs.philmcclelland.com">Crittable.js</a> is built on it</span>
   </footer>
 </main>
+<!-- stain.webp: from "Coffee Stain P1000065" by Nevit Dilmen, https://commons.wikimedia.org/wiki/File:Coffee_Stain_P1000065.JPG, CC BY-SA 3.0 (https://creativecommons.org/licenses/by-sa/3.0/); the napkin removed and one ink kept. stain.webp is shared under the same licence. -->
+<div class="spill" aria-hidden="true"><img class="stain" src="stain.webp" alt=""></div>
 
 <script>
 /* Copy the install line. */
