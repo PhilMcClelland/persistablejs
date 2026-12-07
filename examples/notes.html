@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Notes · a Persistable.js example</title>
+<style>
+body{margin:0;font:16px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#000;background:#fff}
+main{max-width:36rem;margin:0 auto;padding:3rem 1.25rem}
+h1{font-size:1.5rem;margin:0 0 1.5rem}
+form{display:flex;border:1px solid #000}
+input{flex:1;min-width:0;border:0;padding:.6rem .8rem;font:inherit}
+button{border:0;background:#000;color:#fff;font:inherit;font-weight:700;padding:.6rem 1rem;cursor:pointer}
+ul{list-style:none;margin:1.5rem 0 0;padding:0}
+li{display:flex;gap:1rem;justify-content:space-between;align-items:baseline;padding:.5rem 0;border-bottom:1px solid #000}
+li button{background:none;color:#000;font-weight:400;padding:0;text-decoration:underline}
+</style>
+</head>
+<body>
+<main>
+  <h1>Notes</h1>
+  <form id="add"><input id="text" maxlength="200" placeholder="Write a note" autocomplete="off" required><button>Add</button></form>
+  <ul id="notes"></ul>
+</main>
+
+<!-- Copy persistable.js beside your page. This file loads it from the repo, so it works opened straight from a clone. -->
+<script src="../persistable.js"></script>
+<script src="../stores/session.js"></script>
+<script>
+/* A list of notes anyone can add to, kept by Persistable.js.
+   As it is, the notes stay in this tab (the session store): open the file and it works, with nothing to set up.
+   To share them, deploy a store (SETUP.md) and change one line:
+     const db = Persistable({ url: 'https://persistable.<you>.workers.dev' });
+   and drop the stores/session.js script tag. Nothing else changes. */
+const db = Persistable({ store: 'session' });
+const notes = db.collection('notes');
+const list = document.getElementById('notes');
+
+/* one row per note. The text goes in as textContent, never HTML: anyone who reaches the store can write a note */
+function draw(note) {
+  let li = document.getElementById('n-' + note.id);
+  if (!li) {
+    li = document.createElement('li'); li.id = 'n-' + note.id;
+    li.append(document.createElement('span'));
+    const del = document.createElement('button'); del.type = 'button'; del.textContent = 'Delete';
+    del.onclick = () => notes.remove(note.id).catch(e => alert(e.detail || e.message));   // only whoever wrote it may
+    li.append(del);
+    list.append(li);
+  }
+  li.firstChild.textContent = note.data.text;
+}
+
+/* draw what is there once, then hear each change from now on: from this page, and from everyone else's */
+notes.list().then(all => all.forEach(draw));
+notes.subscribe({
+  onCreate: draw,
+  onUpdate: draw,
+  onDelete: id => document.getElementById('n-' + id)?.remove(),
+  onResync: () => { list.textContent = ''; notes.list().then(all => all.forEach(draw)); }
+});
+
+document.getElementById('add').onsubmit = async e => {
+  e.preventDefault();
+  const input = document.getElementById('text');
+  await notes.create({ text: input.value });   // subscribe draws it, here and on every other open page
+  input.value = '';
+};
+</script>
+</body>
+</html>

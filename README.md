@@ -38,6 +38,8 @@ const db = Persistable({ url: 'https://persistable.YOUR-SUBDOMAIN.workers.dev' }
 
 No sign-in, no build step, and nothing secret in the page. To host the files yourself, copy `persistable.js` next to your page, with `stores/session.js` or `stores/supabase.js` if you use that store, and point each `src` at your copy.
 
+A whole page to start from: [examples/notes.html](examples/notes.html), a list of notes anyone can add to, drawn once with `list()` and kept live with `subscribe()`. It works opened straight from a clone, in the session store; one line moves it to a shared store.
+
 Working with an agent? Tell it "Add github.com/PhilMcClelland/persistablejs to this prototype". [AGENTS.md](AGENTS.md) tells it how to add the client, and [SETUP.md](SETUP.md) how to deploy the store.
 
 ## Stores
